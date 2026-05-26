@@ -23,6 +23,43 @@ from opencmo.storage._db import (
     get_db,
 )
 
+# --- Accounts / sessions / trial usage ---
+from opencmo.storage.accounts import (
+    SESSION_COOKIE_NAME,
+    authenticate_user,
+    check_daily_scan_quota,
+    check_monthly_report_quota,
+    check_project_quota,
+    create_session,
+    create_user_with_account,
+    delete_session,
+    extend_account_trial,
+    get_account,
+    get_admin_account_id,
+    get_admin_summary,
+    get_session_context,
+    get_signup_mode,
+    get_trial_config,
+    get_usage_status,
+    get_user_account,
+    get_user_by_id,
+    hash_password,
+    record_usage_event,
+    set_account_status,
+    update_account_quota,
+    verify_password,
+)
+
+# --- AI Models (Provider config + smart failover) ---
+from opencmo.storage.ai_models import (
+    add_ai_model,
+    claim_quota,
+    delete_ai_model,
+    get_ai_model,
+    list_ai_models,
+    update_ai_model,
+)
+
 # --- Approvals ---
 from opencmo.storage.approvals import (
     create_approval,
@@ -167,6 +204,7 @@ from opencmo.storage.jobs import (
 from opencmo.storage.projects import (
     delete_project,
     ensure_project,
+    find_project_by_identity,
     find_projects_by_brand,
     get_project,
     list_projects,
@@ -180,6 +218,7 @@ from opencmo.storage.reports import (
     get_latest_reports,
     get_report,
     list_reports,
+    normalize_report_locale,
 )
 
 # --- Scan runs / findings / recommendations ---
@@ -188,6 +227,7 @@ from opencmo.storage.scan_runs import (
     create_scan_run,
     fail_scan_run_by_task_id,
     get_latest_monitoring_summary,
+    get_scan_run_by_task_id,
     get_task_findings,
     get_task_findings_by_project,
     get_task_recommendations,
@@ -198,6 +238,7 @@ from opencmo.storage.scan_runs import (
 
 # --- Scans (SEO / GEO / Community) ---
 from opencmo.storage.scans import (
+    SCAN_DEDUPE_WINDOW_SECONDS,
     get_community_history,
     get_geo_history,
     get_latest_scans,
@@ -206,6 +247,8 @@ from opencmo.storage.scans import (
     save_community_scan,
     save_geo_scan,
     save_seo_scan,
+    scan_params_hash,
+    scan_window_start,
 )
 
 # --- SERP tracking ---
@@ -213,6 +256,7 @@ from opencmo.storage.serp import (
     add_tracked_keyword,
     get_all_serp_latest,
     get_serp_history,
+    get_tracked_keyword,
     list_tracked_keywords,
     remove_tracked_keyword,
     save_serp_snapshot,
@@ -220,8 +264,13 @@ from opencmo.storage.serp import (
 
 # --- Settings ---
 from opencmo.storage.settings import (
+    delete_account_setting,
     delete_setting,
+    get_account_setting,
     get_setting,
+    get_system_setting,
+    list_account_settings,
+    set_account_setting,
     set_setting,
 )
 
@@ -229,6 +278,26 @@ from opencmo.storage.settings import (
 from opencmo.storage.site_stats import (
     get_site_counter,
     increment_site_counter,
+)
+
+# --- Email verification codes ---
+from opencmo.storage.verifications import (
+    DEFAULT_HOURLY_SEND_LIMIT,
+    DEFAULT_RESEND_COOLDOWN_SECONDS,
+    is_user_verified,
+    mark_user_verified,
+)
+from opencmo.storage.verifications import (
+    consume_code as consume_verification_code,
+)
+from opencmo.storage.verifications import (
+    create_code as create_verification_code,
+)
+from opencmo.storage.verifications import (
+    last_send_at as last_verification_send_at,
+)
+from opencmo.storage.verifications import (
+    recent_send_count as recent_verification_send_count,
 )
 
 # --- Waitlist (hosted version signups) ---
@@ -273,13 +342,26 @@ _sys.modules[__name__].__class__ = _PatchableModule
 __all__ = [
     # _db
     "_DB_PATH", "_SCHEMA", "_SCHEMA_READY_FOR", "ensure_db", "get_db",
+    # ai_models
+    "add_ai_model", "claim_quota", "delete_ai_model",
+    "get_ai_model", "list_ai_models", "update_ai_model",
+    # accounts
+    "SESSION_COOKIE_NAME", "authenticate_user", "check_daily_scan_quota",
+    "check_monthly_report_quota", "check_project_quota", "create_session",
+    "create_user_with_account", "delete_session", "extend_account_trial",
+    "get_account", "get_admin_account_id", "get_admin_summary",
+    "get_session_context", "get_signup_mode", "get_trial_config",
+    "get_usage_status", "get_user_account", "get_user_by_id",
+    "hash_password", "record_usage_event", "set_account_status",
+    "update_account_quota", "verify_password",
     # projects
     "ensure_project", "update_project", "get_project", "list_projects",
-    "find_projects_by_brand", "delete_project",
+    "find_projects_by_brand", "find_project_by_identity", "delete_project",
     # scans
     "save_seo_scan", "save_geo_scan", "save_community_scan",
     "get_seo_history", "get_geo_history", "get_community_history",
     "get_latest_scans", "get_previous_scans",
+    "scan_params_hash", "scan_window_start", "SCAN_DEDUPE_WINDOW_SECONDS",
     # discussions
     "upsert_tracked_discussion", "save_discussion_snapshot",
     "get_tracked_discussions", "get_discussion_snapshots",
@@ -287,11 +369,11 @@ __all__ = [
     "add_scheduled_job", "list_scheduled_jobs", "get_scheduled_job",
     "remove_scheduled_job", "update_scheduled_job", "update_job_last_run",
     # serp
-    "add_tracked_keyword", "list_tracked_keywords", "remove_tracked_keyword",
-    "save_serp_snapshot", "get_serp_history", "get_all_serp_latest",
+    "add_tracked_keyword", "get_tracked_keyword", "list_tracked_keywords",
+    "remove_tracked_keyword", "save_serp_snapshot", "get_serp_history", "get_all_serp_latest",
     # scan_runs
     "create_scan_run", "list_scan_runs_by_monitor", "update_scan_run",
-    "fail_scan_run_by_task_id",
+    "fail_scan_run_by_task_id", "get_scan_run_by_task_id",
     "add_scan_run_step", "replace_scan_artifacts",
     "get_task_findings", "get_task_findings_by_project",
     "get_task_recommendations", "get_latest_monitoring_summary",
@@ -300,10 +382,18 @@ __all__ = [
     "update_chat_session", "delete_chat_session", "clear_chat_sessions",
     # settings
     "get_setting", "set_setting", "delete_setting",
+    "get_account_setting", "set_account_setting",
+    "delete_account_setting", "list_account_settings",
+    "get_system_setting",
     # site stats
     "get_site_counter", "increment_site_counter",
     # waitlist
     "add_to_waitlist", "count_waitlist", "is_valid_email",
+    # email verification codes
+    "DEFAULT_RESEND_COOLDOWN_SECONDS", "DEFAULT_HOURLY_SEND_LIMIT",
+    "consume_verification_code", "create_verification_code",
+    "is_user_verified", "last_verification_send_at",
+    "mark_user_verified", "recent_verification_send_count",
     # github stats cache
     "get_cached_github_stats", "set_cached_github_stats",
     # approvals
@@ -334,7 +424,7 @@ __all__ = [
     "save_brand_presence_scan", "get_brand_presence_history",
     # reports
     "create_report_bundle", "list_reports", "get_report",
-    "get_latest_report", "get_latest_reports",
+    "get_latest_report", "get_latest_reports", "normalize_report_locale",
     # brand_kit
     "get_brand_kit", "upsert_brand_kit", "build_brand_kit_prompt",
     # github

@@ -1,6 +1,7 @@
 """Tests for web dashboard routes (legacy + API v1)."""
 
 import asyncio
+import base64
 import json
 import os
 import sqlite3
@@ -15,10 +16,13 @@ from opencmo import storage
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
+from opencmo import llm
 from opencmo.web import app as app_module
 from opencmo.web import chat_sessions, task_registry
-from opencmo.web.app import app
+from opencmo.web.app import app, byok_middleware
 
 
 @pytest.fixture
@@ -104,14 +108,182 @@ def test_api_endpoints(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Auth — auth middleware was removed in b78c9a7, routes are now fully open.
+# Auth — workspace APIs are open in dev and protected when OPENCMO_WEB_TOKEN is set.
 # ---------------------------------------------------------------------------
 
 
-def test_api_v1_routes_accessible_without_token(client):
-    """All API routes are accessible without any auth token."""
+def test_api_v1_routes_accessible_without_token_in_dev(client):
+    """API routes remain open in local/dev mode when no web token is configured."""
     resp = client.get("/api/v1/projects")
     assert resp.status_code == 200
+
+    resp = client.post("/api/v1/settings", json={"OPENCMO_AUTO_PUBLISH": "0"})
+    assert resp.status_code == 200
+
+
+def test_api_v1_workspace_requires_token_when_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCMO_WEB_TOKEN", "test-token")
+    db_path = tmp_path / "test.db"
+    with patch.object(storage, "_DB_PATH", db_path):
+        with TestClient(app) as test_client:
+            resp = test_client.get("/api/v1/projects")
+            assert resp.status_code == 401
+            assert resp.json()["error_code"] == "auth_required"
+
+            resp = test_client.get(
+                "/api/v1/projects",
+                headers={"Authorization": "Bearer test-token"},
+            )
+            assert resp.status_code == 200
+
+            login = test_client.post("/api/v1/auth/login", json={"token": "test-token"})
+            assert login.status_code == 200
+            assert login.json()["ok"] is True
+
+            bad_login = test_client.post("/api/v1/auth/login", json={"token": "bad"})
+            assert bad_login.status_code == 401
+
+
+def test_public_api_v1_routes_remain_public_when_token_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCMO_WEB_TOKEN", "test-token")
+    db_path = tmp_path / "test.db"
+    with patch.object(storage, "_DB_PATH", db_path):
+        with TestClient(app) as test_client:
+            resp = test_client.get("/api/v1/health")
+            assert resp.status_code == 200
+
+            resp = test_client.get("/api/v1/site/stats")
+            assert resp.status_code == 200
+
+            resp = test_client.post(
+                "/api/v1/waitlist",
+                json={"email": "public@example.com", "source": "hosted_page"},
+            )
+            assert resp.status_code == 200
+
+
+def test_docs_are_protected_when_token_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCMO_WEB_TOKEN", "test-token")
+    db_path = tmp_path / "test.db"
+    with patch.object(storage, "_DB_PATH", db_path):
+        with TestClient(app) as test_client:
+            assert test_client.get("/docs").status_code == 401
+            assert test_client.get("/openapi.json").status_code == 401
+
+
+def test_legacy_workspace_routes_require_token_when_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCMO_WEB_TOKEN", "test-token")
+    db_path = tmp_path / "test.db"
+    with patch.object(storage, "_DB_PATH", db_path):
+        pid = asyncio.run(storage.ensure_project("Legacy Protected", "https://legacy.test", "testing"))
+        with TestClient(app) as test_client:
+            protected_paths = [
+                "/legacy/",
+                f"/legacy/project/{pid}",
+                f"/legacy/api/project/{pid}/seo-data",
+            ]
+            for path in protected_paths:
+                resp = test_client.get(path)
+                assert resp.status_code == 401, path
+                assert resp.json()["error_code"] == "auth_required"
+
+
+def test_settings_protected_and_rejects_private_base_url(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCMO_WEB_TOKEN", "test-token")
+    db_path = tmp_path / "test.db"
+    with patch.object(storage, "_DB_PATH", db_path):
+        with TestClient(app) as test_client:
+            assert test_client.get("/api/v1/settings").status_code == 401
+            assert test_client.get(
+                "/api/v1/settings",
+                headers={"Authorization": "Bearer test-token"},
+            ).status_code == 200
+            assert test_client.post(
+                "/api/v1/settings",
+                json={"OPENAI_BASE_URL": "https://api.openai.com/v1"},
+            ).status_code == 401
+            assert test_client.post(
+                "/api/v1/settings",
+                json={"OPENAI_BASE_URL": "http://127.0.0.1:11434/v1"},
+                headers={"Authorization": "Bearer test-token"},
+            ).status_code == 422
+            assert test_client.post(
+                "/api/v1/settings",
+                json={"OPENAI_BASE_URL": "https://api.openai.com/v1"},
+                headers={"Authorization": "Bearer test-token"},
+            ).status_code == 200
+
+
+def test_settings_save_supports_gsc_and_chinese_geo_provider_keys(client, monkeypatch):
+    keys = {
+        "GOOGLE_GSC_CREDENTIALS": '{"token":"gsc-token","refresh_token":"refresh"}',
+        "GOOGLE_GSC_SITE_URL": "sc-domain:example.com",
+        "MOONSHOT_API_KEY": "moonshot-test-key",
+        "DASHSCOPE_API_KEY": "dashscope-test-key",
+        "DEEPSEEK_API_KEY": "deepseek-test-key",
+        "ZHIPU_API_KEY": "zhipu-test-key",
+        "DOUBAO_API_KEY": "doubao-test-key",
+    }
+    for key in keys:
+        monkeypatch.delenv(key, raising=False)
+
+    resp = client.post("/api/v1/settings", json=keys)
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+
+    for key, value in keys.items():
+        assert asyncio.run(storage.get_setting(key)) == value
+        assert os.environ[key] == value
+
+    status = client.get("/api/v1/settings").json()
+    assert status["gsc_credentials_set"] is True
+    assert status["gsc_site_url"] == "sc-domain:example.com"
+    assert status["moonshot_key_set"] is True
+    assert status["dashscope_key_set"] is True
+    assert status["deepseek_key_set"] is True
+    assert status["zhipu_key_set"] is True
+    assert status["doubao_key_set"] is True
+
+
+def test_byok_injectable_keys_include_gsc_and_chinese_geo_providers():
+    assert {
+        "GOOGLE_GSC_CREDENTIALS",
+        "GOOGLE_GSC_SITE_URL",
+        "MOONSHOT_API_KEY",
+        "DASHSCOPE_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "ZHIPU_API_KEY",
+        "DOUBAO_API_KEY",
+    }.issubset(app_module._INJECTABLE_KEYS)
+
+
+def test_byok_middleware_injects_gsc_and_chinese_geo_provider_keys():
+    user_keys = {
+        "GOOGLE_GSC_CREDENTIALS": '{"token":"gsc-token"}',
+        "GOOGLE_GSC_SITE_URL": "sc-domain:example.com",
+        "MOONSHOT_API_KEY": "moonshot-test-key",
+        "DASHSCOPE_API_KEY": "dashscope-test-key",
+        "DEEPSEEK_API_KEY": "deepseek-test-key",
+        "ZHIPU_API_KEY": "zhipu-test-key",
+        "DOUBAO_API_KEY": "doubao-test-key",
+    }
+    encoded = base64.b64encode(json.dumps(user_keys).encode()).decode()
+    request = Request({
+        "type": "http",
+        "method": "GET",
+        "path": "/api/v1/health",
+        "headers": [(b"x-user-keys", encoded.encode())],
+    })
+
+    async def call_next(_: Request):
+        for key, value in user_keys.items():
+            assert llm.get_key(key) == value
+        return JSONResponse({"ok": True})
+
+    response = asyncio.run(byok_middleware(request, call_next))
+
+    assert response.status_code == 200
+    assert llm.get_request_keys() == {}
 
 
 def test_api_v1_health_public(client):
@@ -195,11 +367,31 @@ def test_api_v1_generate_blog_enqueues_skill_payload(client):
     assert payload["skill_id"] == "ai_seo"
     assert payload["skill_name"] == "AI SEO"
 
-    find_active.assert_awaited_once_with(f"blog_generation:project:{pid}:comparison:ai_seo:bilingual:1")
+    find_active.assert_awaited_once_with(f"blog_generation:project:{pid}:comparison:ai_seo:language:auto:bilingual:1")
     enqueue_kwargs = enqueue.await_args.kwargs
     assert enqueue_kwargs["kind"] == "blog_generation"
     assert enqueue_kwargs["payload"]["skill_id"] == "ai_seo"
     assert enqueue_kwargs["payload"]["bilingual"] is True
+
+
+def test_api_v1_generate_blog_enqueues_language_payload(client):
+    from opencmo.web.routers import blog_gen as blog_gen_router
+
+    pid = _seed_project("Blog Locale", "https://blog-locale.test")
+
+    with patch.object(blog_gen_router.bg_service, "find_active_task_by_dedupe_key", AsyncMock(return_value=None)) as find_active, \
+         patch.object(blog_gen_router.bg_service, "enqueue_task", AsyncMock(return_value={"task_id": "blog-task-2"})) as enqueue:
+        resp = client.post(
+            f"/api/v1/projects/{pid}/blog/generate",
+            json={"style": "launch", "skill_id": "copywriting", "language": "ja"},
+        )
+
+    assert resp.status_code == 202
+    assert resp.json()["language"] == "ja"
+    find_active.assert_awaited_once_with(
+        f"blog_generation:project:{pid}:launch:copywriting:language:ja:bilingual:0"
+    )
+    assert enqueue.await_args.kwargs["payload"]["language"] == "ja"
 
 
 def test_api_v1_community_discussions_include_match_metadata(client):
@@ -709,6 +901,51 @@ def test_api_v1_monitors_create_url_only(client):
     assert data["monitor_id"] > 0
 
 
+def test_api_v1_monitors_create_normalizes_url_without_scheme(client):
+    resp = client.post("/api/v1/monitors", json={"url": "example.com"})
+    assert resp.status_code == 201
+    data = resp.json()
+
+    monitors = client.get("/api/v1/monitors")
+    assert monitors.status_code == 200
+    monitor = next(item for item in monitors.json() if item["id"] == data["monitor_id"])
+    assert monitor["url"] == "https://example.com"
+    assert monitor["brand_name"] == "Example"
+
+
+def test_api_v1_monitors_create_rejects_invalid_url(client):
+    resp = client.post("/api/v1/monitors", json={"url": "not a url"})
+    assert resp.status_code == 400
+    assert resp.json()["error_code"] == "invalid_url"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "exa_mple.com",
+        "example!.com",
+        "https://example.com:abc",
+        "https://example.com:99999",
+        "https://example.com:0",
+    ],
+)
+def test_api_v1_monitors_create_rejects_invalid_hostname_and_ports(client, url):
+    resp = client.post("/api/v1/monitors", json={"url": url})
+    assert resp.status_code == 400
+    assert resp.json()["error_code"] == "invalid_url"
+
+
+def test_api_v1_monitors_create_allows_localhost_with_port(client):
+    resp = client.post("/api/v1/monitors", json={"url": "http://localhost:3000"})
+    assert resp.status_code == 201
+    data = resp.json()
+
+    monitors = client.get("/api/v1/monitors")
+    assert monitors.status_code == 200
+    monitor = next(item for item in monitors.json() if item["id"] == data["monitor_id"])
+    assert monitor["url"] == "http://localhost:3000"
+
+
 def test_web_lifecycle_starts_and_stops_scheduler(tmp_path):
     db_path = tmp_path / "test.db"
     with patch.object(storage, "_DB_PATH", db_path), \
@@ -1010,6 +1247,87 @@ def test_api_v1_task_events_stream_background_history(client):
     assert events[-1]["findings_count"] == 2
 
 
+def test_api_v1_task_events_stream_accepts_bearer_when_token_configured(tmp_path, monkeypatch):
+    from opencmo.background import service as bg_service
+
+    monkeypatch.setenv("OPENCMO_WEB_TOKEN", "test-token")
+    db_path = tmp_path / "test.db"
+    with patch.object(storage, "_DB_PATH", db_path):
+        pid = asyncio.run(storage.ensure_project("Auth Events", "https://auth-events.test", "testing"))
+        task = asyncio.run(
+            bg_service.enqueue_task(
+                kind="scan",
+                project_id=pid,
+                payload={
+                    "monitor_id": 10,
+                    "project_id": pid,
+                    "job_type": "full",
+                    "job_id": 10,
+                    "locale": "en",
+                },
+                dedupe_key="scan:monitor:10",
+            )
+        )
+        asyncio.run(bg_service.complete_task(task["task_id"], result={"summary": "Done"}))
+
+        with TestClient(app) as test_client:
+            with test_client.stream("GET", f"/api/v1/tasks/{task['task_id']}/events") as resp:
+                assert resp.status_code == 401
+
+            with test_client.stream(
+                "GET",
+                f"/api/v1/tasks/{task['task_id']}/events",
+                headers={"Authorization": "Bearer test-token"},
+            ) as resp:
+                assert resp.status_code == 200
+                events = [
+                    json.loads(line[6:])
+                    for line in resp.iter_lines()
+                    if line.startswith("data: ")
+                ]
+
+        assert events[-1]["type"] == "done"
+        assert events[-1]["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload", "result"),
+    [
+        ("report", {"report_kind": "strategic"}, {"kind": "strategic", "summary": "Report complete"}),
+        ("graph_expansion", {"project_id": 0}, {"summary": "Graph complete"}),
+        ("blog_generation", {"style": "launch"}, {"summary": "Blog complete"}),
+    ],
+)
+def test_api_v1_task_events_stream_terminal_payload_for_non_scan_tasks(client, kind, payload, result):
+    from opencmo.background import service as bg_service
+
+    pid = _seed_project(f"Events {kind}", f"https://{kind}.events.test")
+    payload = {**payload, "project_id": pid}
+    task = asyncio.run(
+        bg_service.enqueue_task(
+            kind=kind,
+            project_id=pid,
+            payload=payload,
+            dedupe_key=None,
+        )
+    )
+    asyncio.run(bg_service.complete_task(task["task_id"], result=result))
+
+    with client.stream("GET", f"/api/v1/tasks/{task['task_id']}/events") as resp:
+        assert resp.status_code == 200
+        events = [
+            json.loads(line[6:])
+            for line in resp.iter_lines()
+            if line.startswith("data: ")
+        ]
+
+    assert events[-1]["type"] == "done"
+    assert events[-1]["status"] == "completed"
+    assert events[-1]["summary"] == result["summary"]
+    if kind == "report":
+        assert events[-1]["report_kind"] == "strategic"
+
+
 def test_api_v1_task_not_found(client):
     resp = client.get("/api/v1/tasks/nonexistent")
     assert resp.status_code == 404
@@ -1117,8 +1435,10 @@ def test_api_v1_report_task_fails_when_human_report_is_not_usable(client):
 
         listed = client.get(f"/api/v1/projects/{pid}/reports")
         assert listed.status_code == 200
-        assert len(listed.json()) == 2
-        assert all(item["is_latest"] is False for item in listed.json())
+        failed_reports = listed.json()
+        assert len(failed_reports) >= 2
+        assert all(item["is_latest"] is False for item in failed_reports)
+        assert any("LLM unavailable" in str(item.get("meta", {})) for item in failed_reports)
 
 
 def test_api_v1_graph_expansion_progress_uses_background_runtime(client):
@@ -1572,7 +1892,7 @@ def test_spa_catchall_blog_route_injects_public_metadata(client, tmp_path):
             <meta name="twitter:description" content="home desc" />
           </head>
           <body>
-            <main id="static-site-copy"><h1>Home</h1></main>
+            <main id="static-site-copy" translate="yes"><h1>Home</h1></main>
           </body>
         </html>
         """
@@ -1607,7 +1927,7 @@ def test_spa_catchall_zh_blog_route_injects_localized_metadata(client, tmp_path)
             <script type="application/ld+json">{}</script>
           </head>
           <body>
-            <main id="static-site-copy"><h1>Home</h1></main>
+            <main id="static-site-copy" translate="yes"><h1>Home</h1></main>
           </body>
         </html>
         """

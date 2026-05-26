@@ -1,11 +1,17 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { BrowserRouter, Routes, Route } from "react-router";
+import { BrowserRouter, Navigate, Routes, Route, useLocation } from "react-router";
 import { AppShell } from "./components/layout/AppShell";
+import { FloatingContactQR } from "./components/FloatingContactQR";
 import { PublicLocaleSync } from "./components/marketing/PublicLocaleSync";
+import { isPublicRoutePath } from "./utils/publicRoutes";
 import { LandingPage } from "./pages/LandingPage";
 import { PublicServicePage, type PublicServicePageKind } from "./pages/PublicServicePage";
 import { ServicesPage } from "./pages/ServicesPage";
 import { HostedWaitlistPage } from "./pages/HostedWaitlistPage";
+import { SignupPage } from "./pages/SignupPage";
+import { LoginPage } from "./pages/LoginPage";
+import { VerifyEmailPage } from "./pages/VerifyEmailPage";
+import { AdminPage } from "./pages/AdminPage";
 import { BlogPage } from "./pages/BlogPage";
 import { BlogArticlePage } from "./pages/BlogArticlePage";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -20,6 +26,7 @@ import { BrandKitPage } from "./pages/BrandKitPage";
 import { ProjectMonitorsPage } from "./pages/ProjectMonitorsPage";
 import { GitHubLeadsPage } from "./pages/GitHubLeadsPage";
 import { ContentPage } from "./pages/ContentPage";
+import { useAuth } from "./components/auth/useAuth";
 
 // Heavy pages lazy-loaded: Three.js graph, react-markdown reports/chat, recharts performance
 const GraphPage = lazy(() =>
@@ -59,6 +66,42 @@ function LocalizedPublicPage({
   );
 }
 
+function LegacyWorkspaceRedirect() {
+  const location = useLocation();
+  return <Navigate to={`/console${location.search}${location.hash}`} replace />;
+}
+
+function AuthLoading() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-white">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-slate-950" />
+    </div>
+  );
+}
+
+function RequireAuth({ children, adminOnly = false }: { children: ReactNode; adminOnly?: boolean }) {
+  const auth = useAuth();
+  const location = useLocation();
+  if (auth.isLoading) return <AuthLoading />;
+  if (!auth.isAuthenticated) {
+    const params = new URLSearchParams();
+    const url = new URLSearchParams(location.search).get("url");
+    if (url) params.set("url", url);
+    params.set("next", `${location.pathname}${location.search}`);
+    return <Navigate to={`/signup?${params.toString()}`} replace />;
+  }
+  if (adminOnly && !auth.isAdmin) {
+    return <Navigate to="/console" replace />;
+  }
+  return children;
+}
+
+function PublicFloatingWidgets() {
+  const location = useLocation();
+  if (!isPublicRoutePath(location.pathname)) return null;
+  return <FloatingContactQR />;
+}
+
 function AppRoutes() {
   const localizedService = (locale: "en" | "zh", kind: PublicServicePageKind) => (
     <LocalizedPublicPage locale={locale}>
@@ -77,6 +120,9 @@ function AppRoutes() {
       <Route path="/hosted" element={<HostedWaitlistPage />} />
       <Route path="/en/hosted" element={<LocalizedPublicPage locale="en"><HostedWaitlistPage /></LocalizedPublicPage>} />
       <Route path="/zh/hosted" element={<LocalizedPublicPage locale="zh"><HostedWaitlistPage /></LocalizedPublicPage>} />
+      <Route path="/signup" element={<SignupPage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
       <Route path="/open-source" element={<PublicServicePage kind="open-source" />} />
       <Route path="/en/open-source" element={localizedService("en", "open-source")} />
       <Route path="/zh/open-source" element={localizedService("zh", "open-source")} />
@@ -95,30 +141,34 @@ function AppRoutes() {
       <Route
         path="*"
         element={(
-          <AppShell>
-            <Suspense fallback={<LazyFallback />}>
-              <Routes>
-                <Route path="/workspace" element={<DashboardPage />} />
-                <Route path="/approvals" element={<ApprovalsPage />} />
-                <Route path="/projects/:id" element={<ProjectPage />} />
-                <Route path="/projects/:id/reports" element={<ReportsPage />} />
-                <Route path="/projects/:id/content" element={<ContentPage />} />
-                <Route path="/projects/:id/brand-kit" element={<BrandKitPage />} />
-                <Route
-                  path="/projects/:id/performance"
-                  element={<PerformancePage />}
-                />
-                <Route path="/projects/:id/seo" element={<SeoPage />} />
-                <Route path="/projects/:id/geo" element={<GeoPage />} />
-                <Route path="/projects/:id/serp" element={<SerpPage />} />
-                <Route path="/projects/:id/community" element={<CommunityPage />} />
-                <Route path="/projects/:id/graph" element={<GraphPage />} />
-                <Route path="/projects/:id/monitors" element={<ProjectMonitorsPage />} />
-                <Route path="/projects/:id/github-leads" element={<GitHubLeadsPage />} />
-                <Route path="/chat" element={<ChatPage />} />
-              </Routes>
-            </Suspense>
-          </AppShell>
+          <RequireAuth>
+            <AppShell>
+              <Suspense fallback={<LazyFallback />}>
+                <Routes>
+                  <Route path="/console" element={<DashboardPage />} />
+                  <Route path="/admin" element={<RequireAuth adminOnly><AdminPage /></RequireAuth>} />
+                  <Route path="/workspace" element={<LegacyWorkspaceRedirect />} />
+                  <Route path="/approvals" element={<ApprovalsPage />} />
+                  <Route path="/projects/:id" element={<ProjectPage />} />
+                  <Route path="/projects/:id/reports" element={<ReportsPage />} />
+                  <Route path="/projects/:id/content" element={<ContentPage />} />
+                  <Route path="/projects/:id/brand-kit" element={<BrandKitPage />} />
+                  <Route
+                    path="/projects/:id/performance"
+                    element={<PerformancePage />}
+                  />
+                  <Route path="/projects/:id/seo" element={<SeoPage />} />
+                  <Route path="/projects/:id/geo" element={<GeoPage />} />
+                  <Route path="/projects/:id/serp" element={<SerpPage />} />
+                  <Route path="/projects/:id/community" element={<CommunityPage />} />
+                  <Route path="/projects/:id/graph" element={<GraphPage />} />
+                  <Route path="/projects/:id/monitors" element={<ProjectMonitorsPage />} />
+                  <Route path="/projects/:id/github-leads" element={<GitHubLeadsPage />} />
+                  <Route path="/chat" element={<ChatPage />} />
+                </Routes>
+              </Suspense>
+            </AppShell>
+          </RequireAuth>
         )}
       />
     </Routes>
@@ -129,6 +179,7 @@ export default function App() {
   return (
     <BrowserRouter basename="/">
       <AppRoutes />
+      <PublicFloatingWidgets />
     </BrowserRouter>
   );
 }

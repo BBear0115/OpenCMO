@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
-import { X, Key, Check, ChevronDown, ChevronRight, Shield } from "lucide-react";
-import { getSettings, saveSettings } from "../../api/settings";
+import { X, Key, Check, ChevronDown, ChevronRight } from "lucide-react";
+import { getSettings, saveSettings, type SettingsSavePayload } from "../../api/settings";
 import { getEffectiveKeyStatus, getUserKeys, setUserKeys, type UserKeys } from "../../api/userKeys";
 import { useI18n } from "../../i18n";
 import type { AISettings } from "../../types";
@@ -116,13 +116,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<AISettings | null>(null);
 
   // ── User-local keys (stored in browser localStorage) ──
-  const [apiKey, setApiKey] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [model, setModel] = useState("");
   const [tavilyKey, setTavilyKey] = useState("");
   const [anthropicKey, setAnthropicKey] = useState("");
   const [googleAiKey, setGoogleAiKey] = useState("");
   const [pagespeedKey, setPagespeedKey] = useState("");
+  const [gscCredentials, setGscCredentials] = useState("");
+  const [gscSiteUrl, setGscSiteUrl] = useState("");
+  const [moonshotKey, setMoonshotKey] = useState("");
+  const [dashscopeKey, setDashscopeKey] = useState("");
+  const [deepseekKey, setDeepseekKey] = useState("");
+  const [zhipuKey, setZhipuKey] = useState("");
+  const [doubaoKey, setDoubaoKey] = useState("");
 
   // ── Server-side settings ──
   const [redditClientId, setRedditClientId] = useState("");
@@ -143,24 +147,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [smtpPass, setSmtpPass] = useState("");
   const [reportEmail, setReportEmail] = useState("");
   const keyStatus = getEffectiveKeyStatus(status);
-  const serverModel = status?.model?.trim() || "gpt-5.4-mini";
 
   useEffect(() => {
     // Load user-local keys
     const uk = getUserKeys();
-    if (uk.OPENAI_API_KEY) setApiKey(uk.OPENAI_API_KEY);
-    if (uk.OPENAI_BASE_URL) setBaseUrl(uk.OPENAI_BASE_URL);
-    if (uk.OPENCMO_MODEL_DEFAULT) setModel(uk.OPENCMO_MODEL_DEFAULT);
     if (uk.TAVILY_API_KEY) setTavilyKey(uk.TAVILY_API_KEY);
     if (uk.ANTHROPIC_API_KEY) setAnthropicKey(uk.ANTHROPIC_API_KEY);
     if (uk.GOOGLE_AI_API_KEY) setGoogleAiKey(uk.GOOGLE_AI_API_KEY);
     if (uk.PAGESPEED_API_KEY) setPagespeedKey(uk.PAGESPEED_API_KEY);
+    if (uk.GOOGLE_GSC_CREDENTIALS) setGscCredentials(uk.GOOGLE_GSC_CREDENTIALS);
+    if (uk.GOOGLE_GSC_SITE_URL) setGscSiteUrl(uk.GOOGLE_GSC_SITE_URL);
+    if (uk.MOONSHOT_API_KEY) setMoonshotKey(uk.MOONSHOT_API_KEY);
+    if (uk.DASHSCOPE_API_KEY) setDashscopeKey(uk.DASHSCOPE_API_KEY);
+    if (uk.DEEPSEEK_API_KEY) setDeepseekKey(uk.DEEPSEEK_API_KEY);
+    if (uk.ZHIPU_API_KEY) setZhipuKey(uk.ZHIPU_API_KEY);
+    if (uk.DOUBAO_API_KEY) setDoubaoKey(uk.DOUBAO_API_KEY);
 
     // Load server-side status
     getSettings().then((s) => {
       setStatus(s);
-      if (!uk.OPENAI_BASE_URL && s.base_url) setBaseUrl(s.base_url);
-      if (!uk.OPENCMO_MODEL_DEFAULT && s.model) setModel(s.model);
+      if (!uk.GOOGLE_GSC_SITE_URL && s.gsc_site_url) setGscSiteUrl(s.gsc_site_url);
       setAutoPublish(s.auto_publish);
       setGeoChatgpt(s.geo_chatgpt_enabled);
       setSmtpHost(s.smtp_host);
@@ -176,49 +182,60 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     try {
       // 1. Save user-local keys to localStorage
       const newKeys: UserKeys = {};
-      if (apiKey) newKeys.OPENAI_API_KEY = apiKey;
-      if (baseUrl) newKeys.OPENAI_BASE_URL = baseUrl;
-      if (model) newKeys.OPENCMO_MODEL_DEFAULT = model;
       if (tavilyKey) newKeys.TAVILY_API_KEY = tavilyKey;
       if (anthropicKey) newKeys.ANTHROPIC_API_KEY = anthropicKey;
       if (googleAiKey) newKeys.GOOGLE_AI_API_KEY = googleAiKey;
       if (pagespeedKey) newKeys.PAGESPEED_API_KEY = pagespeedKey;
+      if (gscCredentials) newKeys.GOOGLE_GSC_CREDENTIALS = gscCredentials;
+      if (gscSiteUrl) newKeys.GOOGLE_GSC_SITE_URL = gscSiteUrl;
+      if (moonshotKey) newKeys.MOONSHOT_API_KEY = moonshotKey;
+      if (dashscopeKey) newKeys.DASHSCOPE_API_KEY = dashscopeKey;
+      if (deepseekKey) newKeys.DEEPSEEK_API_KEY = deepseekKey;
+      if (zhipuKey) newKeys.ZHIPU_API_KEY = zhipuKey;
+      if (doubaoKey) newKeys.DOUBAO_API_KEY = doubaoKey;
       setUserKeys(newKeys);
 
-      // 2. Save server-side settings (non-key configs)
-      await saveSettings({
-        REDDIT_CLIENT_ID: redditClientId || undefined,
-        REDDIT_CLIENT_SECRET: redditClientSecret || undefined,
-        REDDIT_USERNAME: redditUsername || undefined,
-        REDDIT_PASSWORD: redditPassword || undefined,
-        OPENCMO_AUTO_PUBLISH: autoPublish ? "1" : "0",
-        TWITTER_API_KEY: twitterApiKey || undefined,
-        TWITTER_API_SECRET: twitterApiSecret || undefined,
-        TWITTER_ACCESS_TOKEN: twitterAccessToken || undefined,
-        TWITTER_ACCESS_SECRET: twitterAccessSecret || undefined,
-        OPENCMO_GEO_CHATGPT: geoChatgpt ? "1" : "0",
-        DATAFORSEO_LOGIN: dataforseoLogin || undefined,
-        DATAFORSEO_PASSWORD: dataforseoPassword || undefined,
-        OPENCMO_SMTP_HOST: smtpHost || undefined,
-        OPENCMO_SMTP_PORT: smtpPort || undefined,
-        OPENCMO_SMTP_USER: smtpUser || undefined,
-        OPENCMO_SMTP_PASS: smtpPass || undefined,
-        OPENCMO_REPORT_EMAIL: reportEmail || undefined,
-      });
+      // 2. Save server-side settings only when an operator changed them.
+      const serverSettings: SettingsSavePayload = {};
+      if (redditClientId) serverSettings.REDDIT_CLIENT_ID = redditClientId;
+      if (redditClientSecret) serverSettings.REDDIT_CLIENT_SECRET = redditClientSecret;
+      if (redditUsername) serverSettings.REDDIT_USERNAME = redditUsername;
+      if (redditPassword) serverSettings.REDDIT_PASSWORD = redditPassword;
+      if (status && autoPublish !== status.auto_publish) {
+        serverSettings.OPENCMO_AUTO_PUBLISH = autoPublish ? "1" : "0";
+      }
+      if (twitterApiKey) serverSettings.TWITTER_API_KEY = twitterApiKey;
+      if (twitterApiSecret) serverSettings.TWITTER_API_SECRET = twitterApiSecret;
+      if (twitterAccessToken) serverSettings.TWITTER_ACCESS_TOKEN = twitterAccessToken;
+      if (twitterAccessSecret) serverSettings.TWITTER_ACCESS_SECRET = twitterAccessSecret;
+      if (status && geoChatgpt !== status.geo_chatgpt_enabled) {
+        serverSettings.OPENCMO_GEO_CHATGPT = geoChatgpt ? "1" : "0";
+      }
+      if (dataforseoLogin) serverSettings.DATAFORSEO_LOGIN = dataforseoLogin;
+      if (dataforseoPassword) serverSettings.DATAFORSEO_PASSWORD = dataforseoPassword;
+      if (status && smtpHost !== status.smtp_host) serverSettings.OPENCMO_SMTP_HOST = smtpHost;
+      if (status && smtpPort !== status.smtp_port) serverSettings.OPENCMO_SMTP_PORT = smtpPort;
+      if (status && smtpUser !== status.smtp_user) serverSettings.OPENCMO_SMTP_USER = smtpUser;
+      if (smtpPass) serverSettings.OPENCMO_SMTP_PASS = smtpPass;
+      if (status && reportEmail !== status.report_email) serverSettings.OPENCMO_REPORT_EMAIL = reportEmail;
 
+      if (Object.keys(serverSettings).length > 0) {
+        await saveSettings(serverSettings);
+        // Clear sensitive fields after a confirmed save so they aren't
+        // re-submitted accidentally on the next save.
+        setRedditClientId("");
+        setRedditClientSecret("");
+        setRedditUsername("");
+        setRedditPassword("");
+        setTwitterApiKey("");
+        setTwitterApiSecret("");
+        setTwitterAccessToken("");
+        setTwitterAccessSecret("");
+        setDataforseoLogin("");
+        setDataforseoPassword("");
+        setSmtpPass("");
+      }
       setSaved(true);
-      // Clear server-side sensitive fields
-      setRedditClientId("");
-      setRedditClientSecret("");
-      setRedditUsername("");
-      setRedditPassword("");
-      setTwitterApiKey("");
-      setTwitterApiSecret("");
-      setTwitterAccessToken("");
-      setTwitterAccessSecret("");
-      setDataforseoLogin("");
-      setDataforseoPassword("");
-      setSmtpPass("");
       // Refresh server status
       const s = await getSettings();
       setStatus(s);
@@ -242,47 +259,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
+        <p className="mb-4 rounded-xl bg-indigo-50 px-3 py-2 text-[11px] font-medium text-indigo-700">
+          {t("settings.accountScopedHint")}
+        </p>
+
         <div className="space-y-4">
-          {/* ── Security badge ── */}
-          <div className="flex items-center gap-2 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-700">
-            <Shield size={14} />
-            {t("settings.localKeysHint")}
-          </div>
-
-          {/* ── AI Provider (always open) ── */}
-          <StatusBadge
-            ok={keyStatus.effective.llm}
-            okText={
-              keyStatus.browserOverride.llm
-                ? t("settings.browserOverrideActive")
-                : t("settings.serverDefaultActive")
-            }
-            noText={t("settings.apiKeyNotSet")}
-          />
-          <Field
-            label={t("settings.apiKey")}
-            type="password"
-            placeholder={t("settings.apiKeyPlaceholder")}
-            hint={t("settings.apiKeyHint")}
-            value={apiKey}
-            onChange={setApiKey}
-          />
-          <Field
-            label={t("settings.baseUrl")}
-            type="url"
-            placeholder={t("settings.baseUrlPlaceholder")}
-            hint={t("settings.baseUrlHint")}
-            value={baseUrl}
-            onChange={setBaseUrl}
-          />
-          <Field
-            label={t("settings.model")}
-            placeholder={t("settings.modelPlaceholder")}
-            hint={t("settings.modelHint", { model: serverModel })}
-            value={model}
-            onChange={setModel}
-          />
-
           {/* ── Reddit ── */}
           <Section title={t("settings.redditSection")} defaultOpen={false}>
             {status && (
@@ -330,10 +311,40 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   okText={`Gemini ${t("settings.configured")} (${status.google_ai_key_masked})`}
                   noText={`Gemini ${t("settings.notConfigured")}`}
                 />
+                <StatusBadge
+                  ok={status.moonshot_key_set}
+                  okText={`Kimi ${t("settings.configured")} (${status.moonshot_key_masked})`}
+                  noText={`Kimi ${t("settings.notConfigured")}`}
+                />
+                <StatusBadge
+                  ok={status.dashscope_key_set}
+                  okText={`Qwen ${t("settings.configured")} (${status.dashscope_key_masked})`}
+                  noText={`Qwen ${t("settings.notConfigured")}`}
+                />
+                <StatusBadge
+                  ok={status.deepseek_key_set}
+                  okText={`DeepSeek ${t("settings.configured")} (${status.deepseek_key_masked})`}
+                  noText={`DeepSeek ${t("settings.notConfigured")}`}
+                />
+                <StatusBadge
+                  ok={status.zhipu_key_set}
+                  okText={`Zhipu ${t("settings.configured")} (${status.zhipu_key_masked})`}
+                  noText={`Zhipu ${t("settings.notConfigured")}`}
+                />
+                <StatusBadge
+                  ok={status.doubao_key_set}
+                  okText={`Doubao ${t("settings.configured")} (${status.doubao_key_masked})`}
+                  noText={`Doubao ${t("settings.notConfigured")}`}
+                />
               </>
             )}
             <Field label={t("settings.anthropicKey")} type="password" placeholder="sk-ant-..." value={anthropicKey} onChange={setAnthropicKey} />
             <Field label={t("settings.googleAiKey")} type="password" placeholder="AIza..." value={googleAiKey} onChange={setGoogleAiKey} />
+            <Field label={t("settings.moonshotKey")} type="password" placeholder="sk-..." value={moonshotKey} onChange={setMoonshotKey} />
+            <Field label={t("settings.dashscopeKey")} type="password" placeholder="sk-..." value={dashscopeKey} onChange={setDashscopeKey} />
+            <Field label={t("settings.deepseekKey")} type="password" placeholder="sk-..." value={deepseekKey} onChange={setDeepseekKey} />
+            <Field label={t("settings.zhipuKey")} type="password" placeholder="..." value={zhipuKey} onChange={setZhipuKey} />
+            <Field label={t("settings.doubaoKey")} type="password" placeholder="..." value={doubaoKey} onChange={setDoubaoKey} />
             <Toggle label={t("settings.geoChatgpt")} hint={t("settings.geoChatgptHint")} value={geoChatgpt} onChange={setGeoChatgpt} />
             <p className="text-[10px] text-slate-400">{t("settings.geoHint")}</p>
           </Section>
@@ -348,6 +359,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               />
             )}
             <Field label={t("settings.pagespeedKey")} type="password" placeholder="AIza..." hint={t("settings.pagespeedHint")} value={pagespeedKey} onChange={setPagespeedKey} />
+            {status && (
+              <StatusBadge
+                ok={status.gsc_credentials_set}
+                okText={`GSC ${t("settings.configured")}`}
+                noText={t("settings.gscNotConfigured")}
+              />
+            )}
+            <Field label={t("settings.gscCredentials")} type="password" placeholder='{"token":"..."}' hint={t("settings.gscCredentialsHint")} value={gscCredentials} onChange={setGscCredentials} />
+            <Field label={t("settings.gscSiteUrl")} placeholder="sc-domain:example.com" hint={t("settings.gscSiteUrlHint")} value={gscSiteUrl} onChange={setGscSiteUrl} />
           </Section>
 
           {/* ── Search (Tavily) ── */}
@@ -395,6 +415,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 okText={`${t("settings.emailConfigured")} (${status.smtp_user})`}
                 noText={t("settings.emailNotConfigured")}
               />
+            )}
+            {status && !status.email_configured && status.system_smtp_active && (
+              <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-600">
+                {t("settings.systemSmtpActive")}
+              </p>
             )}
             <Field label={t("settings.smtpHost")} placeholder="smtp.gmail.com" value={smtpHost} onChange={setSmtpHost} />
             <Field label={t("settings.smtpPort")} placeholder="587" value={smtpPort} onChange={setSmtpPort} />

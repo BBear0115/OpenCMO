@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from opencmo import storage
 from opencmo.background import service as bg_service
 from opencmo.opportunities import build_project_opportunity_snapshot
+from opencmo.web.auth import get_request_account_id
 
 router = APIRouter(prefix="/api/v1")
 
@@ -19,6 +20,20 @@ _SCAN_STAGE_ORDER = [
     "strategy_synthesis",
     "persist_publish",
 ]
+
+
+async def _task_visible(task: dict, account_id: int) -> bool:
+    project_id = task.get("project_id")
+    if project_id is None:
+        return False
+    return await storage.get_project(int(project_id), account_id=account_id) is not None
+
+
+async def _scan_run_visible(task_id: str, account_id: int) -> bool:
+    run = await storage.get_scan_run_by_task_id(task_id)
+    if not run:
+        return False
+    return await storage.get_project(int(run["project_id"]), account_id=account_id) is not None
 
 
 def _compat_status(status: str) -> str:
@@ -366,10 +381,12 @@ async def _serialize_report_task(task: dict) -> dict:
     payload = task["payload"]
     result = task["result"] or {}
     error = task["error"] or {}
+    report_kind = payload.get("kind") or payload.get("report_kind") or result.get("kind")
     return {
         "task_id": task["task_id"],
         "task_kind": "report",
-        "report_kind": payload["kind"],
+        "report_kind": report_kind,
+        "locale": result.get("locale") or payload.get("locale", "zh"),
         "project_id": task["project_id"],
         "status": _compat_status(task["status"]),
         "created_at": task["created_at"],
@@ -399,7 +416,7 @@ async def _serialize_graph_task(task: dict) -> dict:
         "current_wave": result.get("current_wave"),
         "nodes_discovered": result.get("nodes_discovered"),
         "nodes_explored": result.get("nodes_explored"),
-        "graph_project_id": payload["project_id"],
+        "graph_project_id": payload.get("project_id") or task["project_id"],
     }
 
 
@@ -419,6 +436,7 @@ async def _serialize_blog_gen_task(task: dict) -> dict:
         "progress": _progress_from_events(events),
         "summary": result.get("summary") or error.get("message") or "",
         "style": payload.get("style"),
+        "language": result.get("language") or payload.get("language"),
         "skill_id": result.get("skill_id") or payload.get("skill_id"),
         "skill_name": result.get("skill_name"),
         "marketing_skill": result.get("marketing_skill"),
@@ -456,23 +474,29 @@ async def serialize_background_task(task: dict) -> dict:
 
 
 @router.get("/tasks")
-async def api_v1_tasks():
+async def api_v1_tasks(request: Request):
+    account_id = await get_request_account_id(request)
     tasks = await bg_service.list_tasks(limit=200)
-    return JSONResponse([await serialize_background_task(task) for task in tasks])
+    visible = [task for task in tasks if await _task_visible(task, account_id)]
+    return JSONResponse([await serialize_background_task(task) for task in visible])
 
 
 @router.get("/tasks/{task_id}")
-async def api_v1_task(task_id: str):
+async def api_v1_task(task_id: str, request: Request):
     record = await bg_service.get_task(task_id)
     if record is None:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    if not await _task_visible(record, await get_request_account_id(request)):
         return JSONResponse({"error": "Not found"}, status_code=404)
     return JSONResponse(await serialize_background_task(record))
 
 
 @router.get("/tasks/{task_id}/artifacts")
-async def api_v1_task_artifacts(task_id: str):
+async def api_v1_task_artifacts(task_id: str, request: Request):
     record = await bg_service.get_task(task_id)
     if record is None:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    if not await _task_visible(record, await get_request_account_id(request)):
         return JSONResponse({"error": "Not found"}, status_code=404)
     if record["kind"] != "scan":
         return JSONResponse({"error": "Artifacts are only available for scan tasks"}, status_code=400)
@@ -480,23 +504,44 @@ async def api_v1_task_artifacts(task_id: str):
 
 
 @router.get("/tasks/{task_id}/findings")
-async def api_v1_task_findings(task_id: str):
+async def api_v1_task_findings(task_id: str, request: Request):
+    record = await bg_service.get_task(task_id)
+    account_id = await get_request_account_id(request)
+    if record is not None and not await _task_visible(record, account_id):
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    if record is None and not await _scan_run_visible(task_id, account_id):
+        return JSONResponse({"error": "Not found"}, status_code=404)
     return JSONResponse(await storage.get_task_findings(task_id))
 
 
 @router.get("/tasks/{task_id}/recommendations")
-async def api_v1_task_recommendations(task_id: str):
+async def api_v1_task_recommendations(task_id: str, request: Request):
+    record = await bg_service.get_task(task_id)
+    account_id = await get_request_account_id(request)
+    if record is not None and not await _task_visible(record, account_id):
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    if record is None and not await _scan_run_visible(task_id, account_id):
+        return JSONResponse({"error": "Not found"}, status_code=404)
     return JSONResponse(await storage.get_task_recommendations(task_id))
 
 
 @router.patch("/tasks/{task_id}/notes")
-async def api_v1_task_update_notes(task_id: str, body: dict):
+async def api_v1_task_update_notes(task_id: str, body: dict, request: Request):
     """Update the editable notes/summary for a completed scan run."""
+    record = await bg_service.get_task(task_id)
+    account_id = await get_request_account_id(request)
+    if record is not None and not await _task_visible(record, account_id):
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    if record is None and not await _scan_run_visible(task_id, account_id):
+        return JSONResponse({"error": "Not found"}, status_code=404)
     notes = body.get("notes", "")
     await storage.update_scan_run_notes(task_id, notes)
     return JSONResponse({"ok": True})
 
 
 @router.get("/monitors/{monitor_id}/runs")
-async def api_v1_monitor_runs(monitor_id: int):
+async def api_v1_monitor_runs(monitor_id: int, request: Request):
+    account_id = await get_request_account_id(request)
+    if not await storage.get_scheduled_job(monitor_id, account_id=account_id):
+        return JSONResponse({"error": "Not found"}, status_code=404)
     return JSONResponse(await storage.list_scan_runs_by_monitor(monitor_id))

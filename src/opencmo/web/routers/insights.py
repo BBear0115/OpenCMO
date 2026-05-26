@@ -10,6 +10,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from opencmo import llm, storage
+from opencmo.web.auth import get_request_account_id
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,31 @@ def _translate_known_insight(row: dict, lang: str) -> dict | None:
         if summary_match:
             translated_summary = (
                 f"AI 可见度分数从 {summary_match.group(1)} 降至 {summary_match.group(2)}/100。"
+            )
+
+    elif insight_type == "geo_sov_decline":
+        title_match = _match(r"Brand share of voice dropped ([\d.]+) points", title)
+        summary_match = _match(
+            r"Share of voice in AI engine answers fell from ([\d.]+)% to ([\d.]+)%\.",
+            summary,
+        )
+        if title_match:
+            translated_title = f"品牌声量份额下降 {title_match.group(1)} 个百分点"
+        if summary_match:
+            translated_summary = (
+                f"AI 引擎回答中的品牌声量份额从 {summary_match.group(1)}% 降至 "
+                f"{summary_match.group(2)}%。竞品可能正在抢占用户对话。"
+            )
+
+    elif insight_type == "geo_platform_blackout":
+        title_match = _match(r"No longer mentioned on (\d+) AI engine\(s\)", title)
+        summary_match = _match(r"Brand mentions disappeared on: (.+?)\.", summary)
+        if title_match:
+            translated_title = f"在 {title_match.group(1)} 个 AI 引擎上不再被提及"
+        if summary_match:
+            translated_summary = (
+                f"以下平台不再提及品牌：{summary_match.group(1)}。"
+                "请检查这些平台上的内容新鲜度与重新索引情况。"
             )
 
     elif insight_type == "community_buzz":
@@ -187,21 +213,27 @@ async def _translate_insights(items: list[dict], lang: str) -> list[dict]:
 
 @router.get("/insights")
 async def api_v1_insights(request: Request):
+    account_id = await get_request_account_id(request)
     project_id = request.query_params.get("project_id")
     unread = request.query_params.get("unread", "").lower() in ("true", "1")
     lang = request.query_params.get("lang", "en")
     pid = int(project_id) if project_id else None
-    insights = await storage.list_insights(project_id=pid, unread_only=unread)
+    if pid is not None and not await storage.get_project(pid, account_id=account_id):
+        return JSONResponse([], status_code=200)
+    insights = await storage.list_insights(project_id=pid, unread_only=unread, account_id=account_id)
     insights = await _translate_insights(insights, lang)
     return JSONResponse(insights)
 
 
 @router.get("/insights/summary")
 async def api_v1_insights_summary(request: Request):
+    account_id = await get_request_account_id(request)
     project_id = request.query_params.get("project_id")
     lang = request.query_params.get("lang", "en")
     pid = int(project_id) if project_id else None
-    summary = await storage.get_insights_summary(project_id=pid)
+    if pid is not None and not await storage.get_project(pid, account_id=account_id):
+        return JSONResponse({"unread_count": 0, "recent": []})
+    summary = await storage.get_insights_summary(project_id=pid, account_id=account_id)
     summary["recent"] = await _translate_insights(summary["recent"], lang)
     return JSONResponse(summary)
 
@@ -216,7 +248,10 @@ async def api_v1_insight_read(insight_id: int):
 
 @router.post("/insights/read-all")
 async def api_v1_insights_read_all(request: Request):
+    account_id = await get_request_account_id(request)
     project_id = request.query_params.get("project_id")
     pid = int(project_id) if project_id else None
-    updated = await storage.mark_all_insights_read(project_id=pid)
+    if pid is not None and not await storage.get_project(pid, account_id=account_id):
+        return JSONResponse({"ok": True, "updated": 0})
+    updated = await storage.mark_all_insights_read(project_id=pid, account_id=account_id)
     return JSONResponse({"ok": True, "updated": updated})

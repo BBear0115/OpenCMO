@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from opencmo import storage
+from opencmo.web.auth import get_request_account_id
 
 router = APIRouter(prefix="/api/v1")
 
@@ -51,33 +52,37 @@ def _latest_surface_timestamp(latest: dict) -> datetime | None:
 
 
 @router.get("/projects")
-async def api_v1_projects():
+async def api_v1_projects(request: Request):
     from opencmo import service
-    return JSONResponse(await service.get_status_summary())
+    account_id = await get_request_account_id(request)
+    return JSONResponse(await service.get_status_summary(account_id=account_id))
 
 
 @router.get("/projects/{project_id}")
-async def api_v1_project(project_id: int):
-    project = await storage.get_project(project_id)
+async def api_v1_project(project_id: int, request: Request):
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
     return JSONResponse(project)
 
 
 @router.delete("/projects/{project_id}")
-async def api_v1_delete_project(project_id: int):
+async def api_v1_delete_project(project_id: int, request: Request):
+    account_id = await get_request_account_id(request)
     # Stop graph expansion if any
     await storage.update_expansion(project_id, desired_state="idle")
-    ok = await storage.delete_project(project_id)
+    ok = await storage.delete_project(project_id, account_id=account_id)
     if not ok:
         return JSONResponse({"error": "Not found"}, status_code=404)
     return JSONResponse({"ok": True})
 
 
 @router.post("/projects/{project_id}/pause")
-async def api_v1_pause_project(project_id: int):
+async def api_v1_pause_project(project_id: int, request: Request):
+    account_id = await get_request_account_id(request)
     # 1. Pause scheduled jobs
-    jobs = await storage.list_scheduled_jobs()
+    jobs = await storage.list_scheduled_jobs(account_id=account_id)
     from opencmo.scheduler import sync_job_record
     for job in jobs:
         if job["project_id"] == project_id and job["enabled"]:
@@ -94,9 +99,10 @@ async def api_v1_pause_project(project_id: int):
 
 
 @router.post("/projects/{project_id}/resume")
-async def api_v1_resume_project(project_id: int):
+async def api_v1_resume_project(project_id: int, request: Request):
+    account_id = await get_request_account_id(request)
     # 1. Resume scheduled jobs
-    jobs = await storage.list_scheduled_jobs()
+    jobs = await storage.list_scheduled_jobs(account_id=account_id)
     from opencmo.scheduler import sync_job_record
     for job in jobs:
         if job["project_id"] == project_id and not job["enabled"]:
@@ -112,9 +118,10 @@ async def api_v1_resume_project(project_id: int):
 
 
 @router.get("/overview")
-async def api_v1_overview():
+async def api_v1_overview(request: Request):
     """Global health overview — aggregated metrics across all projects."""
-    projects = await storage.list_projects()
+    account_id = await get_request_account_id(request)
+    projects = await storage.list_projects(account_id=account_id)
     seo_scores: list[float] = []
     geo_scores: list[int] = []
     community_hits = 0
@@ -176,8 +183,9 @@ async def api_v1_overview():
 
 
 @router.get("/projects/{project_id}/summary")
-async def api_v1_project_summary(project_id: int):
-    project = await storage.get_project(project_id)
+async def api_v1_project_summary(project_id: int, request: Request, locale: str | None = None):
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
 
@@ -188,7 +196,7 @@ async def api_v1_project_summary(project_id: int):
     latest = await storage.get_latest_scans(project_id)
     previous = await storage.get_previous_scans(project_id)
     monitoring = await storage.get_latest_monitoring_summary(project_id)
-    latest_reports = await storage.get_latest_reports(project_id)
+    latest_reports = await storage.get_latest_reports(project_id, locale=locale or "zh")
     keyword_count = len(await storage.list_tracked_keywords(project_id))
     competitor_count = len(await storage.list_competitors(project_id))
     pending_approvals = len(
@@ -325,10 +333,14 @@ async def api_v1_seo_chart(project_id: int):
             for s in history
         ],
         "pagespeed_performance": [s["score_performance"] for s in history],
+        "pagespeed_available": [s.get("pagespeed_available") for s in history],
         "health": [s.get("seo_health_score") for s in history],
         "lcp": [s["score_lcp"] for s in history],
         "cls": [s["score_cls"] for s in history],
         "tbt": [s["score_tbt"] for s in history],
+        "inp": [s.get("score_inp") for s in history],
+        "has_hsts": [s.get("has_hsts") for s in history],
+        "has_security_headers": [s.get("has_security_headers") for s in history],
     })
 
 
@@ -339,15 +351,98 @@ async def api_v1_geo_history(project_id: int):
 
 @router.get("/projects/{project_id}/geo/chart")
 async def api_v1_geo_chart(project_id: int):
+    import json as _json
+
     history = await storage.get_geo_history(project_id, limit=30)
     history.reverse()
+
+    # Surface the latest share-of-voice payload (most recent scan) so the
+    # frontend can render the SOV table without re-fetching history.
+    latest_sov = None
+    for snapshot in reversed(history):
+        raw = snapshot.get("share_of_voice_json")
+        if not raw:
+            continue
+        try:
+            latest_sov = _json.loads(raw)
+        except (TypeError, ValueError):
+            latest_sov = None
+        if latest_sov:
+            break
+
     return JSONResponse({
         "labels": [s["scanned_at"][:10] for s in history],
         "geo_score": [s["geo_score"] for s in history],
         "visibility": [s["visibility_score"] for s in history],
         "position": [s["position_score"] for s in history],
         "sentiment": [s["sentiment_score"] for s in history],
+        "crawl_success_rate": [s.get("crawl_success_rate") for s in history],
+        "share_of_voice": latest_sov,
     })
+
+
+@router.post("/projects/{project_id}/geo/ask")
+async def api_v1_geo_ask(project_id: int, request: Request):
+    """Ad-hoc GEO query — run user input across selected AI engines."""
+    project = await storage.get_project(project_id)
+    if not project:
+        return JSONResponse({"error": "Project not found"}, status_code=404)
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    query = (body.get("query") or "").strip()
+    if not query:
+        return JSONResponse({"error": "query is required"}, status_code=400)
+    if len(query) > 500:
+        return JSONResponse({"error": "query too long (max 500 chars)"}, status_code=400)
+
+    platforms = body.get("platforms")
+    if platforms is not None:
+        if not isinstance(platforms, list):
+            return JSONResponse({"error": "platforms must be a list of strings"}, status_code=400)
+        if len(platforms) > 20:
+            return JSONResponse({"error": "platforms too long (max 20 entries)"}, status_code=400)
+        if any(not isinstance(name, str) or not name.strip() for name in platforms):
+            return JSONResponse({"error": "platforms must be a list of non-empty strings"}, status_code=400)
+        # Collapse duplicate provider names (case-insensitive) to prevent fan-out amplification.
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for name in platforms:
+            key = name.strip().lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(name.strip())
+        platforms = deduped
+
+    from dataclasses import asdict
+
+    from opencmo.tools.geo_ask import ask_platforms
+
+    try:
+        response = await ask_platforms(
+            brand_name=project["brand_name"],
+            query=query,
+            platform_names=platforms,
+            aliases=project.get("aliases") or [],
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    return JSONResponse(asdict(response))
+
+
+@router.get("/projects/{project_id}/geo/platforms")
+async def api_v1_geo_platforms(project_id: int):
+    """Return platform availability snapshot for the ask UI."""
+    project = await storage.get_project(project_id)
+    if not project:
+        return JSONResponse({"error": "Project not found"}, status_code=404)
+    from opencmo.tools.geo_ask import list_available_platforms
+    return JSONResponse({"platforms": list_available_platforms()})
 
 
 @router.get("/projects/{project_id}/community/history")

@@ -9,6 +9,11 @@ build/
 venv/
 *.egg
 .crawl4ai/
+.amp/
+.claude/
+.playwright-cli/
+.playwright-mcp/
+output/
 frontend/node_modules/
 frontend/dist/
 *.tsbuildinfo

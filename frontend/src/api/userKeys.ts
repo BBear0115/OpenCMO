@@ -1,9 +1,9 @@
 /**
- * User API Keys — stored in localStorage, injected per-request.
+ * User API Keys — stored in localStorage, injected for console requests.
  *
- * Each user's keys stay in their own browser. They are sent to the backend
- * via the `X-User-Keys` header on every API call, where the backend
- * middleware injects them into `os.environ` for the duration of that request.
+ * Each user's keys stay in their own browser until a console action needs
+ * provider access. They are sent via `X-User-Keys` for that request and
+ * injected into a request-local ContextVar on the backend.
  */
 
 import type { AISettings } from "../types";
@@ -19,6 +19,13 @@ export const USER_KEY_NAMES = [
   "ANTHROPIC_API_KEY",
   "GOOGLE_AI_API_KEY",
   "PAGESPEED_API_KEY",
+  "GOOGLE_GSC_CREDENTIALS",
+  "GOOGLE_GSC_SITE_URL",
+  "MOONSHOT_API_KEY",
+  "DASHSCOPE_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "ZHIPU_API_KEY",
+  "DOUBAO_API_KEY",
 ] as const;
 
 export type UserKeyName = (typeof USER_KEY_NAMES)[number];

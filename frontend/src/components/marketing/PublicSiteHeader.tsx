@@ -1,4 +1,4 @@
-import { ExternalLink, LayoutDashboard, Sparkles } from "lucide-react";
+import { ChevronDown, ExternalLink, LayoutDashboard, Sparkles } from "lucide-react";
 import type { MouseEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useI18n } from "../../i18n";
@@ -7,7 +7,6 @@ import type { PublicNavItem } from "../../content/marketing";
 import {
   getLocalizedCurrentPublicPath,
   getLocalizedPublicPath,
-  getSeoLocaleFromLocale,
   isPublicRoutePath,
   stripPublicLocalePrefix,
 } from "../../utils/publicRoutes";
@@ -18,6 +17,7 @@ const CONTACT_EMAIL = "hello@aidcmo.com";
 type PublicSiteHeaderProps = {
   items: PublicNavItem[];
   theme?: "dark" | "light";
+  consoleHref?: string;
 };
 
 function PublicNavLink({
@@ -52,17 +52,18 @@ function PublicNavLink({
 export function PublicSiteHeader({
   items,
   theme = "dark",
+  consoleHref = "/console",
 }: PublicSiteHeaderProps) {
   const { t, locale, setLocale } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
   const isPublicRoute = isPublicRoutePath(location.pathname);
   const routeLocale = stripPublicLocalePrefix(location.pathname).routeLocale;
-  const publicLocale = routeLocale ?? getSeoLocaleFromLocale(locale);
+  const publicLocale = routeLocale ?? "en";
 
-  const nextLocale = () => {
+  const handleLocaleChange = (next: Locale) => {
     if (isPublicRoute) {
-      const nextSeoLocale = publicLocale === "en" ? "zh" : "en";
+      const nextSeoLocale = next === "zh" ? "zh" : "en";
       const localizedPath = getLocalizedCurrentPublicPath(location.pathname, nextSeoLocale);
       setLocale(nextSeoLocale);
       if (localizedPath) {
@@ -71,12 +72,15 @@ export function PublicSiteHeader({
       return;
     }
 
-    const idx = SUPPORTED_LOCALES.indexOf(locale);
-    const next = SUPPORTED_LOCALES[((idx === -1 ? 0 : idx) + 1) % SUPPORTED_LOCALES.length] as Locale;
     setLocale(next);
   };
+  const localeOptions: Locale[] = isPublicRoute ? ["en", "zh"] : SUPPORTED_LOCALES;
+  const activeLocale = isPublicRoute ? publicLocale : locale;
 
   const publicHref = (href: string) => {
+    if (href === "/workspace" || href === "/console") {
+      return consoleHref;
+    }
     if (href.startsWith("#") || !isPublicRoute) {
       return href;
     }
@@ -110,7 +114,7 @@ export function PublicSiteHeader({
     theme === "dark"
       ? "border-white/15 bg-white/6 text-white/80 hover:border-white/25 hover:text-white"
       : "border-slate-200 bg-white/80 text-slate-700 hover:border-slate-300 hover:text-slate-950";
-  const workspaceClass =
+  const consoleClass =
     theme === "dark"
       ? "bg-[#f7ecde] text-[#082032] hover:bg-white"
       : "bg-[#082032] text-white hover:bg-[#0c2538]";
@@ -142,15 +146,24 @@ export function PublicSiteHeader({
         </nav>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={nextLocale}
-            className={`rounded-full border px-3 py-2 text-xs font-semibold transition-colors ${localeClass}`}
-          >
-            {isPublicRoute ? LOCALE_LABELS[publicLocale] : LOCALE_LABELS[locale]}
-          </button>
+          <label className={`relative inline-flex items-center rounded-full border text-xs font-semibold transition-colors ${localeClass}`}>
+            <select
+              aria-label="Select language"
+              value={activeLocale}
+              onChange={(event) => handleLocaleChange(event.target.value as Locale)}
+              className="h-9 cursor-pointer appearance-none rounded-full bg-transparent pl-3 pr-8 text-xs font-semibold outline-none"
+            >
+              {localeOptions.map((item) => (
+                <option key={item} value={item}>
+                  {LOCALE_LABELS[item]}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} className="pointer-events-none absolute right-3" />
+          </label>
           <a
             href={`mailto:${CONTACT_EMAIL}`}
-            className={`hidden items-center rounded-full px-4 py-2.5 text-sm font-semibold transition-colors md:inline-flex ${workspaceClass}`}
+            className={`hidden items-center rounded-full px-4 py-2.5 text-sm font-semibold transition-colors md:inline-flex ${consoleClass}`}
           >
             {CONTACT_EMAIL}
           </a>
@@ -164,8 +177,8 @@ export function PublicSiteHeader({
             <ExternalLink size={14} />
           </a>
           <Link
-            to="/workspace"
-            className={`inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold transition-colors ${workspaceClass}`}
+            to={consoleHref}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold transition-colors ${consoleClass}`}
           >
             <LayoutDashboard size={16} />
             {t("landing.workspaceCta")}

@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { ArrowRight, CheckCircle2, Globe, KeyRound, Search, Sparkles, Users } from "lucide-react";
 import { getEffectiveKeyStatus } from "../../api/userKeys";
 import { useI18n } from "../../i18n";
 import { useCreateMonitor } from "../../hooks/useMonitors";
 import { useSettings } from "../../hooks/useSettings";
 import { SettingsDialog } from "../settings/SettingsDialog";
+import { ApiError } from "../../api/client";
+import { normalizeWebsiteUrl } from "../../utils/url";
 
 const AGENT_FEATURES = [
   {
@@ -30,17 +33,26 @@ const AGENT_FEATURES = [
 export function WelcomeHero({
   onTaskCreated,
 }: {
-  onTaskCreated?: (taskId: string, url: string) => void;
+  onTaskCreated?: (taskId: string, url: string, projectId: number) => void;
 }) {
   const { t, locale } = useI18n();
+  const [searchParams] = useSearchParams();
+  const initialUrlParam = searchParams.get("url") ?? "";
   const [url, setUrl] = useState("");
   const [showSettings, setShowSettings] = useState(false);
+  const [submitError, setSubmitError] = useState("");
   const [keyRefresh, setKeyRefresh] = useState(0);
   const createMonitor = useCreateMonitor();
   const settingsQuery = useSettings();
   const keyStatus = getEffectiveKeyStatus(settingsQuery.data);
   const keysReady = keyStatus.effective.llm;
   void keyRefresh;
+
+  useEffect(() => {
+    if (initialUrlParam) {
+      setUrl(initialUrlParam);
+    }
+  }, [initialUrlParam]);
 
   useEffect(() => {
     const refresh = () => setKeyRefresh((value) => value + 1);
@@ -59,12 +71,17 @@ export function WelcomeHero({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!url.trim()) return;
-    const normalizedUrl = url.trim();
-    const result = await createMonitor.mutateAsync({ url: normalizedUrl, cron_expr: "0 9 * * *", locale });
-    if (result.task_id && onTaskCreated) {
-      onTaskCreated(result.task_id, normalizedUrl);
+    const normalizedUrl = normalizeWebsiteUrl(url);
+    setSubmitError("");
+    try {
+      const result = await createMonitor.mutateAsync({ url: normalizedUrl, cron_expr: "0 9 * * *", locale });
+      if (result.task_id && onTaskCreated) {
+        onTaskCreated(result.task_id, normalizedUrl, result.project_id);
+      }
+      setUrl("");
+    } catch (error) {
+      setSubmitError(error instanceof ApiError && error.errorCode === "invalid_url" ? t("monitorForm.invalidUrl") : t("monitorForm.createError"));
     }
-    setUrl("");
   };
 
   return (
@@ -89,7 +106,8 @@ export function WelcomeHero({
                 <input
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   required
                   placeholder={t("monitorForm.urlPlaceholder")}
                   className="flex-1 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-base shadow-sm transition-shadow placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100"
@@ -99,13 +117,14 @@ export function WelcomeHero({
                   disabled={createMonitor.isPending || !url.trim()}
                   className="inline-flex items-center justify-center gap-2 rounded-2xl bg-slate-900 px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-slate-800 hover:shadow-md disabled:opacity-50"
                 >
-                  {createMonitor.isPending ? t("monitorForm.analyzing") : t("monitorForm.startMonitoring")}
+                  {createMonitor.isPending ? t("monitorForm.creatingWorkspace") : t("monitorForm.analyzeMySite")}
                   <ArrowRight size={16} />
                 </button>
               </div>
+              {submitError ? <p className="text-sm font-medium text-rose-600">{submitError}</p> : null}
 
               <div
-                className={`rounded-2xl border px-4 py-3 ${
+                className={`rounded-2xl border px-4 py-3 text-sm ${
                   keysReady ? "border-emerald-200 bg-emerald-50/70" : "border-amber-200 bg-amber-50/70"
                 }`}
               >

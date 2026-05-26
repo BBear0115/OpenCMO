@@ -46,7 +46,7 @@ def _job_key(job_id: int) -> str:
     return f"opencmo_job_{job_id}"
 
 
-async def _maybe_send_email_report(project_id: int, job_type: str, triggered_by: str):
+async def _maybe_send_email_report(project_id: int, job_type: str, triggered_by: str, *, locale: str = "zh"):
     """Send email report only for (full, cron) runs."""
     if job_type != "full" or triggered_by != "cron":
         return
@@ -55,13 +55,17 @@ async def _maybe_send_email_report(project_id: int, job_type: str, triggered_by:
 
         if _get_smtp_config() is None:
             return
-        await send_report_impl(project_id)
+        await send_report_impl(project_id, locale=locale)
     except Exception:
         logger.exception("Email report failed for project %d", project_id)
 
 
 async def run_scheduled_scan(
-    project_id: int, job_type: str, job_id: int | None = None, triggered_by: str = "cron"
+    project_id: int,
+    job_type: str,
+    job_id: int | None = None,
+    triggered_by: str = "cron",
+    locale: str = "zh",
 ):
     """Execute a scan directly (no LLM), save results to DB.
 
@@ -87,6 +91,7 @@ async def run_scheduled_scan(
             from opencmo.tools.seo_audit import (
                 _build_report,
                 _check_robots_and_sitemap,
+                _check_security_headers,
                 _compute_seo_health_score,
                 _fetch_core_web_vitals,
                 _SEOParser,
@@ -101,9 +106,15 @@ async def run_scheduled_scan(
             parser = _SEOParser()
             html = getattr(result, "html", "") or ""
             parser.feed(html)
-            cwv = await _fetch_core_web_vitals(url)
-            robots_sitemap = await _check_robots_and_sitemap(url)
-            report = _build_report(parser, result, url, cwv=cwv, robots_sitemap=robots_sitemap)
+            cwv, robots_sitemap, security_headers = await asyncio.gather(
+                _fetch_core_web_vitals(url),
+                _check_robots_and_sitemap(url),
+                _check_security_headers(url),
+            )
+            report = _build_report(
+                parser, result, url,
+                cwv=cwv, robots_sitemap=robots_sitemap, security_headers=security_headers,
+            )
             seo_health_score = _compute_seo_health_score(parser, cwv=cwv, robots_sitemap=robots_sitemap, url=url)
             await storage.save_seo_scan(
                 project_id, url, report,
@@ -111,10 +122,16 @@ async def run_scheduled_scan(
                 score_lcp=cwv.get("lcp") if cwv else None,
                 score_cls=cwv.get("cls") if cwv else None,
                 score_tbt=cwv.get("tbt") if cwv else None,
+                score_inp=cwv.get("inp") if cwv else None,
                 has_robots_txt=robots_sitemap.get("has_robots") if robots_sitemap else None,
                 has_sitemap=robots_sitemap.get("has_sitemap") if robots_sitemap else None,
                 has_schema_org=bool(parser.schema_types),
                 seo_health_score=seo_health_score,
+                pagespeed_available=cwv is not None,
+                has_hsts=security_headers.get("has_hsts") if security_headers else None,
+                has_security_headers=security_headers.get("has_security_headers") if security_headers else None,
+                params_hash=storage.scan_params_hash("seo", url),
+                window_start=storage.scan_window_start(),
             )
             logger.info("SEO scan saved for project %d", project_id)
         except Exception:
@@ -167,41 +184,89 @@ async def run_scheduled_scan(
         try:
             import json
 
-            from opencmo.tools.geo_providers import GEO_PROVIDER_REGISTRY
+            from opencmo.tools.geo_providers import (
+                GeoAggregatedResult,
+                compute_share_of_voice,
+                get_enabled_providers,
+                reset_brand_aliases,
+                set_brand_aliases,
+            )
             from opencmo.tools.text_signals import analyze_geo_sentiment
 
-            enabled = [p for p in GEO_PROVIDER_REGISTRY if p.is_enabled]
-            results = {}
-            for provider in enabled:
-                try:
-                    agg = await provider.check_visibility_multi(brand, category)
-                    results[provider.name] = agg
-                except Exception:
-                    pass
+            enabled = get_enabled_providers()
+            project_aliases = (project or {}).get("aliases") if project else None
+            aliases_token = set_brand_aliases(project_aliases)
+            try:
+                async def _check_one(provider):
+                    try:
+                        return provider.name, await provider.check_visibility_multi(brand, category)
+                    except Exception as exc:
+                        return provider.name, GeoAggregatedResult(
+                            platform=provider.name,
+                            mentioned=False,
+                            total_mention_count=0,
+                            best_position_pct=None,
+                            per_query_results=[],
+                            source_status="error",
+                            error=str(exc),
+                        )
 
-            platforms_mentioned = sum(1 for r in results.values() if r.mentioned)
-            visibility_score = int(platforms_mentioned / len(enabled) * 40) if enabled else 0
-            position_scores = [30 * (1 - r.best_position_pct / 100) for r in results.values() if r.best_position_pct is not None]
+                pairs = await asyncio.gather(*(_check_one(p) for p in enabled))
+                results = {name: agg for name, agg in pairs if agg is not None}
+            finally:
+                reset_brand_aliases(aliases_token)
+
+            sov = None
+            try:
+                comp_rows = await storage.list_competitors(project_id)
+                competitors_for_sov = [
+                    (c["name"], list(c.get("aliases") or [])) for c in comp_rows
+                ]
+                if competitors_for_sov:
+                    sov_snippets = []
+                    for agg in results.values():
+                        for qr in getattr(agg, "per_query_results", []):
+                            if getattr(qr, "content_snippet", "") and getattr(qr, "source_status", "ok") == "ok":
+                                sov_snippets.append(qr.content_snippet)
+                    sov = compute_share_of_voice(
+                        sov_snippets, brand, project_aliases, competitors_for_sov
+                    )
+            except Exception:
+                sov = None
+
+            usable = {name: r for name, r in results.items() if getattr(r, "source_status", "ok") == "ok"}
+            crawl_success_rate = len(usable) / len(enabled) if enabled else 0.0
+            platforms_mentioned = sum(1 for r in usable.values() if r.mentioned)
+            visibility_score = int(platforms_mentioned / len(usable) * 40) if usable else 0
+            position_scores = [30 * (1 - r.best_position_pct / 100) for r in usable.values() if r.best_position_pct is not None]
             position_score = int(sum(position_scores) / len(position_scores)) if position_scores else 0
             sentiment_snippets: dict[str, str] = {}
             for name, aggregated in results.items():
+                if getattr(aggregated, "source_status", "ok") != "ok":
+                    continue
                 snippets = [
                     qr.content_snippet
                     for qr in getattr(aggregated, "per_query_results", [])
-                    if getattr(qr, "content_snippet", "")
+                    if getattr(qr, "content_snippet", "") and getattr(qr, "source_status", "ok") == "ok"
                 ]
                 if snippets:
                     sentiment_snippets[name] = "\n".join(snippets)
 
             sentiment_signal = await analyze_geo_sentiment(brand, sentiment_snippets)
             sentiment_score = sentiment_signal.score
-            geo_score = visibility_score + position_score + (sentiment_score or 0)
+            geo_score = (
+                visibility_score + position_score + (sentiment_score or 0)
+                if crawl_success_rate > 0
+                else None
+            )
 
             payload = {
                 name: {
                     "mentioned": r.mentioned,
                     "mention_count": r.total_mention_count,
                     "position_pct": r.best_position_pct,
+                    "source_status": getattr(r, "source_status", "ok"),
+                    "error": getattr(r, "error", None),
                 }
                 for name, r in results.items()
             }
@@ -216,7 +281,14 @@ async def run_scheduled_scan(
                 visibility_score=visibility_score,
                 position_score=position_score,
                 sentiment_score=sentiment_score,
+                crawl_success_rate=crawl_success_rate,
                 platform_results_json=platform_json,
+                share_of_voice_json=json.dumps(sov) if sov is not None else None,
+                params_hash=storage.scan_params_hash(
+                    "geo", brand.lower(), category.lower(),
+                    sorted(p.name for p in enabled),
+                ),
+                window_start=storage.scan_window_start(),
             )
             logger.info("GEO scan saved for project %d", project_id)
         except Exception:
@@ -355,7 +427,7 @@ async def run_scheduled_scan(
         try:
             from opencmo.reports import generate_strategic_report_bundle
 
-            await generate_strategic_report_bundle(project_id, source_run_id=None)
+            await generate_strategic_report_bundle(project_id, source_run_id=None, locale=locale)
         except Exception:
             logger.exception("Strategic report generation failed for project %d", project_id)
 
@@ -363,12 +435,12 @@ async def run_scheduled_scan(
         try:
             from opencmo.reports import generate_periodic_report_bundle
 
-            await generate_periodic_report_bundle(project_id, source_run_id=None)
+            await generate_periodic_report_bundle(project_id, source_run_id=None, locale=locale)
         except Exception:
             logger.exception("Periodic report generation failed for project %d", project_id)
 
     # Email report (only for cron + full)
-    await _maybe_send_email_report(project_id, job_type, triggered_by)
+    await _maybe_send_email_report(project_id, job_type, triggered_by, locale=locale)
 
 
 def get_scheduler() -> "AsyncIOScheduler":
@@ -413,7 +485,7 @@ def sync_job_record(job: dict) -> bool:
     scheduler.add_job(
         run_scheduled_scan,
         trigger=trigger,
-        args=[job["project_id"], job["job_type"], job["id"]],
+        args=[job["project_id"], job["job_type"], job["id"], "cron", job.get("locale", "zh")],
         id=job_key,
         replace_existing=True,
     )

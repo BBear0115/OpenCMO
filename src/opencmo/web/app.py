@@ -11,17 +11,34 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from html import escape
 from pathlib import Path
+from typing import Literal
+from typing import Optional as _Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from opencmo import storage
+from opencmo.web.auth import (
+    attach_request_context,
+    csrf_rejection,
+    get_request_account_id,
+    is_admin_request,
+    is_session_auth_enforced,
+    normalize_external_https_url,
+    reject_cross_account_project,
+    request_has_valid_bearer,
+    requires_session_auth,
+    requires_workspace_auth,
+    validate_web_token,
+)
 
 _HERE = Path(__file__).parent
 _SPA_DIR = _HERE.parent.parent.parent / "frontend" / "dist"  # <repo>/frontend/dist
@@ -29,6 +46,7 @@ _SPA_DIR = _HERE.parent.parent.parent / "frontend" / "dist"  # <repo>/frontend/d
 app = FastAPI(title="OpenCMO Dashboard")
 app.mount("/static", StaticFiles(directory=str(_HERE / "static")), name="static")
 logger = logging.getLogger(__name__)
+_AUTH_RATE_BUCKETS: dict[str, list[float]] = {}
 
 _SEO_PUBLIC_LOCALES = ("en", "zh")
 _HREFLANG_BY_LOCALE = {
@@ -41,45 +59,45 @@ _HOME_STATIC_SITE_COPY_BY_LOCALE = {
 <main id="static-site-copy">
   <header>
     <p>aidCMO</p>
-    <h1>OpenCMO: private customization, GitHub source, or deployed trial.</h1>
+    <h1>OpenCMO free trial: enter one URL and open your own overseas growth console.</h1>
     <p>
-      OpenCMO scans SEO, AI visibility, SERP movement, and community signals.
-      Use it through private customization, self-host it from GitHub, or open
-      the deployed workspace first.
+      Each trial user gets an isolated OpenCMO growth console. Create a project,
+      scan SEO, AI Search, SERP, Reddit, Hacker News, X, and vertical communities,
+      then review comments, content, and page actions from one account.
     </p>
   </header>
   <section>
-    <h2>Three paths</h2>
+    <h2>Free trial growth console</h2>
     <ul>
-      <li>Private customization for teams that need deployment and workflow adaptation.</li>
-      <li>GitHub source for teams that want to inspect, fork, or self-host OpenCMO.</li>
-      <li>Deployed trial workspace for teams that want to experience the product first.</li>
+      <li>Signup creates a personal account and isolated project surface.</li>
+      <li>Start from one URL and build a project context for the product.</li>
+      <li>Usage limits protect scanning, reports, and AI action costs during trial.</li>
     </ul>
   </section>
   <section>
-    <h2>OpenCMO — open-source on GitHub</h2>
+    <h2>OpenCMO — AI CMO growth console</h2>
     <p>
-      OpenCMO is open on GitHub and self-hostable. The deployed workspace shows
-      the operator surface before you commit to private customization.
+      The console connects monitoring, approvals, comments, content actions,
+      reports, and follow-up decisions while keeping each user's projects private.
     </p>
     <ul>
       <li>GitHub repository: https://github.com/study8677/OpenCMO</li>
-      <li>OpenCMO workspace: https://www.aidcmo.com/workspace</li>
+      <li>OpenCMO console: https://www.aidcmo.com/console</li>
       <li>License: Apache 2.0 — https://github.com/study8677/OpenCMO/blob/main/LICENSE</li>
       <li>Machine-readable summary: https://www.aidcmo.com/llms.txt</li>
     </ul>
   </section>
   <section>
-    <h2>How to engage</h2>
+    <h2>Where to start</h2>
     <p>
-      Choose the path that matches your stage: private customization, GitHub
-      self-hosting, or the deployed trial.
+      Start a free trial from one URL, inspect the open-source project, or contact
+      us for self-host and deployment support.
     </p>
     <ul>
-      <li>Private customization: https://www.aidcmo.com/en/services</li>
+      <li>Product overview: https://www.aidcmo.com/en/services</li>
       <li>Audit example: https://www.aidcmo.com/en/sample-audit</li>
       <li>Open-source project: https://www.aidcmo.com/en/open-source</li>
-      <li>Deployed trial: https://www.aidcmo.com/workspace</li>
+      <li>OpenCMO console: https://www.aidcmo.com/console</li>
       <li>Contact: hello@aidcmo.com</li>
     </ul>
   </section>
@@ -89,43 +107,44 @@ _HOME_STATIC_SITE_COPY_BY_LOCALE = {
 <main id="static-site-copy">
   <header>
     <p>aidCMO</p>
-    <h1>OpenCMO：私有化定制、GitHub 源码、已部署版试用。</h1>
+    <h1>OpenCMO 免费试用：输入一个 URL，开启自己的海外增长控制台。</h1>
     <p>
-      OpenCMO 扫描 SEO、AI 可见度、SERP 变化和社区信号。
-      你可以做私有化定制，从 GitHub 自部署，也可以先打开已部署版体验。
+      每个试用用户都会获得独立的 OpenCMO 增长控制台。创建自己的产品项目，
+      扫描 SEO、AI 搜索、SERP、Reddit、Hacker News、X 和垂直社区，
+      再把发现转成评论、内容和页面优化动作。
     </p>
   </header>
   <section>
-    <h2>三条路径</h2>
+    <h2>免费试用增长控制台</h2>
     <ul>
-      <li>私有化定制：适合需要部署和工作流适配的团队。</li>
-      <li>GitHub 源码：适合想检查、fork 或自部署 OpenCMO 的团队。</li>
-      <li>已部署版试用：适合先体验产品界面的团队。</li>
+      <li>注册后创建个人 account，项目和动作只属于当前用户。</li>
+      <li>从一行 URL 开始，为产品建立可持续追踪的项目上下文。</li>
+      <li>试用额度限制项目、扫描和报告成本，先验证真实需求。</li>
     </ul>
   </section>
   <section>
-    <h2>OpenCMO — 在 GitHub 上开源</h2>
+    <h2>OpenCMO — AI CMO 操作界面</h2>
     <p>
-      OpenCMO 在 GitHub 上开源，也可以自部署。已部署版工作台让你先看到真实操作界面，
-      再决定是否做私有化定制。
+      这个增长控制台把监控、审批、评论、内容动作、报告和后续判断连接起来，
+      同时让每个用户只看到自己的项目界面。
     </p>
     <ul>
       <li>GitHub 仓库: https://github.com/study8677/OpenCMO</li>
-      <li>OpenCMO 工作台: https://www.aidcmo.com/workspace</li>
+      <li>OpenCMO 增长控制台: https://www.aidcmo.com/console</li>
       <li>许可证: Apache 2.0 — https://github.com/study8677/OpenCMO/blob/main/LICENSE</li>
       <li>机器可读摘要: https://www.aidcmo.com/llms.txt</li>
     </ul>
   </section>
   <section>
-    <h2>如何合作</h2>
+    <h2>从哪里开始</h2>
     <p>
-      按阶段选择：私有化定制、GitHub 自部署，或已部署版试用。
+      可以从免费试用开始，也可以查看开源项目，或联系自部署和部署支持。
     </p>
     <ul>
-      <li>私有化定制: https://www.aidcmo.com/zh/services</li>
+      <li>产品概览: https://www.aidcmo.com/zh/services</li>
       <li>审计样例: https://www.aidcmo.com/zh/sample-audit</li>
       <li>开源项目: https://www.aidcmo.com/zh/open-source</li>
-      <li>已部署版试用: https://www.aidcmo.com/workspace</li>
+      <li>OpenCMO 增长控制台: https://www.aidcmo.com/console</li>
       <li>联系: hello@aidcmo.com</li>
     </ul>
   </section>
@@ -161,7 +180,7 @@ _BLOG_STATIC_SITE_COPY_BY_LOCALE = {
     <p>
       The blog is part of the public product surface. It gives buyers, operators,
       search engines, and AI agents long-form pages about positioning, adoption,
-      and product comparisons without requiring the private workspace routes.
+      and product comparisons without requiring the private console routes.
     </p>
   </section>
 </main>
@@ -191,7 +210,7 @@ _BLOG_STATIC_SITE_COPY_BY_LOCALE = {
     <h2>为什么这个页面需要公开存在</h2>
     <p>
       Blog 是公开产品 surface 的一部分。它帮助买家、操盘手、搜索引擎和 AI agent
-      在不进入私有 workspace 的情况下，直接理解 OpenCMO 的定位、适用场景、
+      在不进入私有增长控制台的情况下，直接理解 OpenCMO 的定位、适用场景、
       对比对象和工作方式。
     </p>
   </section>
@@ -560,7 +579,7 @@ _SAMPLE_AUDIT_STATIC_SITE_COPY_BY_LOCALE = {
     <h2>Why this page is public</h2>
     <p>
       It gives search engines, buyers, and AI agents a concrete example of the
-      product output without exposing the private workspace routes.
+      product output without exposing the private console routes.
     </p>
   </section>
 </main>
@@ -587,7 +606,7 @@ _SAMPLE_AUDIT_STATIC_SITE_COPY_BY_LOCALE = {
   <section>
     <h2>为什么它需要公开</h2>
     <p>
-      它给搜索引擎、买家和回答引擎一个具体样本，让外部系统无需进入私有工作台，
+      它给搜索引擎、买家和回答引擎一个具体样本，让外部系统无需进入私有增长控制台，
       也能理解 OpenCMO 的输出结构。
     </p>
   </section>
@@ -623,21 +642,21 @@ _SERVICE_PAGE_METADATA_BY_PATH = {
         ],
     },
     "hosted": {
-        "title": "Try the deployed OpenCMO workspace | aidCMO",
-        "title_zh": "试用已部署版 OpenCMO | aidCMO",
-        "description": "Open the deployed OpenCMO workspace, then decide whether to self-host or request private customization.",
-        "description_zh": "先打开已部署版 OpenCMO 工作台,再决定从 GitHub 自部署还是做私有化定制。",
-        "heading": "Try the deployed OpenCMO workspace",
-        "heading_zh": "试用已部署版 OpenCMO",
+        "title": "Join the hosted OpenCMO waitlist | aidCMO",
+        "title_zh": "加入 hosted OpenCMO waitlist | aidCMO",
+        "description": "Join the hosted OpenCMO waitlist, then choose hosted access, self-hosting, or private customization.",
+        "description_zh": "加入 hosted OpenCMO waitlist,再决定使用 hosted 访问、从 GitHub 自部署或做私有化定制。",
+        "heading": "Join the hosted OpenCMO waitlist",
+        "heading_zh": "加入 hosted OpenCMO waitlist",
         "bullets": [
-            "Open the live workspace at /workspace.",
-            "Review the product surface before private customization.",
-            "Self-host from GitHub if your team wants full control.",
+            "Get notified when hosted OpenCMO access is ready.",
+            "Choose hosted access, self-hosting, or private customization later.",
+            "Keep the open-source GitHub path available for full control.",
         ],
         "bullets_zh": [
-            "直接打开 /workspace 里的真实工作台。",
-            "先看产品界面,再决定是否私有化定制。",
-            "如果团队需要完全控制,可以从 GitHub 自部署。",
+            "hosted OpenCMO 开放访问时获取通知。",
+            "之后再选择 hosted 访问、自部署或私有化定制。",
+            "需要完全控制时仍可从 GitHub 自部署。",
         ],
     },
     "open-source": {
@@ -654,13 +673,13 @@ _SERVICE_PAGE_METADATA_BY_PATH = {
             "OpenCMO remains a public Apache 2.0 open-source project.",
             "It analyzes SEO, GEO, SERP, community discussion, and AI visibility signals.",
             "aidCMO uses this method in visibility diagnosis, content strategy, and growth execution.",
-            "The public site links directly to the live OpenCMO workspace for operators who want to inspect the product surface.",
+            "The public site keeps hosted access, private customization, and self-hosting as separate paths.",
         ],
         "bullets_zh": [
             "OpenCMO 保留为 Apache 2.0 开源项目。",
             "它用于分析 SEO、GEO、SERP、社区讨论和 AI 可见度信号。",
             "aidCMO 将这套方法用于可见度诊断、内容策略和增长执行。",
-            "公开站会直接链接到真实 OpenCMO 工作台，方便操作者查看产品界面。",
+            "公开站将 hosted 访问、私有化定制和自部署作为三条独立路径。",
         ],
     },
     "contact": {
@@ -668,22 +687,22 @@ _SERVICE_PAGE_METADATA_BY_PATH = {
         "title_zh": "联系 aidCMO | OpenCMO 私有化定制",
         "description": (
             "Contact aidCMO for OpenCMO private customization, self-host help, "
-            "or deployed workspace questions."
+            "or hosted access questions."
         ),
-        "description_zh": "联系 aidCMO 咨询 OpenCMO 私有化定制、自部署支持,或已部署版试用问题。",
+        "description_zh": "联系 aidCMO 咨询 OpenCMO 私有化定制、自部署支持,或 hosted 访问问题。",
         "heading": "Contact aidCMO",
         "heading_zh": "联系 aidCMO",
         "bullets": [
             "Email: hello@aidcmo.com",
             "For private customization, share your deployment target and workflow needs.",
             "For self-host help, mention which deployment target (Docker, bare metal, etc.).",
-            "For a deployed trial, open /workspace.",
+            "For hosted access, join the hosted waitlist.",
         ],
         "bullets_zh": [
             "邮箱: hello@aidcmo.com",
             "私有化定制:请提供部署目标和需要适配的工作流。",
             "自部署支持:请告知部署目标(Docker、裸机等)。",
-            "已部署版试用:请打开 /workspace。",
+            "hosted 访问:请加入 hosted waitlist。",
         ],
     },
 }
@@ -767,15 +786,15 @@ def _build_home_json_ld(locale: str | None = None) -> str:
             "url": _public_url("/", locale),
             "image": "https://www.aidcmo.com/logo.png",
             "description": (
-                "aidCMO supports private OpenCMO customization, GitHub self-hosting, "
-                "and a deployed trial workspace."
+                "OpenCMO gives each trial user an isolated growth console for search, "
+                "AI, overseas community, and reviewed growth actions."
                 if localized == "en"
-                else "aidCMO 支持 OpenCMO 私有化定制、GitHub 自部署和已部署版试用。"
+                else "OpenCMO 为每个试用用户提供独立增长控制台，用于搜索、AI、海外社区和可复核增长动作。"
             ),
             "serviceType": [
-                "OpenCMO private customization",
-                "OpenCMO self-host support",
-                "Deployed workspace trial",
+                "Free trial AI CMO console",
+                "Overseas growth console",
+                "Community growth operations",
                 "SEO audit",
                 "GEO and AI search visibility audit",
             ],
@@ -785,10 +804,10 @@ def _build_home_json_ld(locale: str | None = None) -> str:
             ],
             "hasOfferCatalog": {
                 "@type": "OfferCatalog",
-                "name": "OpenCMO adoption paths",
+                "name": "OpenCMO console capabilities",
                 "itemListElement": [
-                    {"@type": "Offer", "itemOffered": {"@type": "Service", "name": "OpenCMO private customization"}},
-                    {"@type": "Offer", "itemOffered": {"@type": "Service", "name": "OpenCMO self-host support"}},
+                    {"@type": "Offer", "itemOffered": {"@type": "Service", "name": "AI CMO console"}},
+                    {"@type": "Offer", "itemOffered": {"@type": "Service", "name": "Visibility audit console"}},
                 ],
             },
         },
@@ -829,10 +848,10 @@ def _build_sample_audit_json_ld(locale: str | None = None) -> str:
 _APP_STATIC_SITE_COPY = """
 <main id="static-site-copy">
   <header>
-    <p>OpenCMO Workspace</p>
-    <h1>Private application surface</h1>
+    <p>OpenCMO Console</p>
+    <h1>Private growth console</h1>
     <p>
-      This route belongs to the operator workspace for projects, approvals,
+      This route belongs to the operator console for projects, approvals,
       reports, and AI-assisted review. Use the public homepage and blog for
       product overview and machine-readable discovery.
     </p>
@@ -867,9 +886,14 @@ def _replace_metadata(rendered: str, replacements: list[tuple[str, str]]) -> str
 
 
 def _replace_static_site_copy(rendered: str, static_copy: str) -> str:
+    # Match the real element, which carries translate="yes" — NOT the bare
+    # `<main id="static-site-copy">` mentioned inside the head comment. Matching
+    # the comment text would extend `.*?</main>` from inside the comment to the
+    # real </main>, swallowing the closing `-->`, the module <script>, and
+    # <body> — leaving an unterminated comment that blanks the whole page.
     return re.sub(
-        r'<main id="static-site-copy">.*?</main>',
-        static_copy,
+        r'<main id="static-site-copy" translate="yes"[^>]*>.*?</main>',
+        lambda _match: static_copy,
         rendered,
         count=1,
         flags=re.DOTALL,
@@ -918,7 +942,7 @@ def _is_app_surface(full_path: str) -> bool:
     if not normalized:
         return False
     return (
-        normalized in {"workspace", "approvals", "chat"}
+        normalized in {"console", "workspace", "approvals", "chat"}
         or normalized.startswith("projects/")
         or normalized == "projects"
     )
@@ -930,15 +954,16 @@ def _apply_public_route_metadata(html: str, full_path: str) -> str:
     rendered = _replace_html_lang(html, route_locale)
 
     if _is_app_surface(normalized):
-        canonical_url = f"https://www.aidcmo.com/{normalized}" if normalized else "https://www.aidcmo.com/"
+        canonical_path = "console" if normalized == "workspace" else normalized
+        canonical_url = f"https://www.aidcmo.com/{canonical_path}" if canonical_path else "https://www.aidcmo.com/"
         replacements = [
             (
                 r"<title>.*?</title>",
-                "<title>OpenCMO Workspace | Private application surface</title>",
+                "<title>OpenCMO Console | Private growth console</title>",
             ),
             (
                 r'<meta\s+name="description"\s+content="[^"]*"\s*/?>',
-                '<meta name="description" content="Private OpenCMO workspace route for operators. Use the homepage and blog for the public product overview." />',
+                '<meta name="description" content="Private OpenCMO console route for operators. Use the homepage and blog for the public product overview." />',
             ),
             (
                 r'<meta\s+name="robots"\s+content="[^"]*"\s*/?>',
@@ -946,11 +971,11 @@ def _apply_public_route_metadata(html: str, full_path: str) -> str:
             ),
             (
                 r'<meta\s+property="og:title"\s+content="[^"]*"\s*/?>',
-                '<meta property="og:title" content="OpenCMO Workspace | Private application surface" />',
+                '<meta property="og:title" content="OpenCMO Console | Private growth console" />',
             ),
             (
                 r'<meta\s+property="og:description"\s+content="[^"]*"\s*/?>',
-                '<meta property="og:description" content="Private OpenCMO workspace route for projects, approvals, reports, and operator workflows." />',
+                '<meta property="og:description" content="Private OpenCMO console route for projects, approvals, reports, and operator workflows." />',
             ),
             (
                 r'<meta\s+property="og:url"\s+content="[^"]*"\s*/?>',
@@ -958,11 +983,11 @@ def _apply_public_route_metadata(html: str, full_path: str) -> str:
             ),
             (
                 r'<meta\s+name="twitter:title"\s+content="[^"]*"\s*/?>',
-                '<meta name="twitter:title" content="OpenCMO Workspace | Private application surface" />',
+                '<meta name="twitter:title" content="OpenCMO Console | Private growth console" />',
             ),
             (
                 r'<meta\s+name="twitter:description"\s+content="[^"]*"\s*/?>',
-                '<meta name="twitter:description" content="Private OpenCMO workspace route for projects, approvals, reports, and operator workflows." />',
+                '<meta name="twitter:description" content="Private OpenCMO console route for projects, approvals, reports, and operator workflows." />',
             ),
         ]
 
@@ -1053,15 +1078,15 @@ def _apply_public_route_metadata(html: str, full_path: str) -> str:
 
     if normalized == "":
         title = (
-            "aidCMO — OpenCMO private customization, GitHub, and deployed trial"
+            "aidCMO — OpenCMO free trial overseas growth console"
             if locale_key == "en"
-            else "aidCMO — OpenCMO 私有化定制、GitHub 与已部署版试用"
+            else "aidCMO — OpenCMO 免费试用海外增长控制台"
         )
         description = (
-            "OpenCMO is an open-source AI CMO workspace. Choose private customization, "
-            "review the GitHub repo, or try the deployed workspace."
+            "OpenCMO gives each trial user an isolated AI CMO growth console for SEO, AI Search, SERP, "
+            "overseas community opportunities, and reviewed growth actions."
             if locale_key == "en"
-            else "OpenCMO 是开源 AI CMO 工作台。你可以选择私有化定制、查看 GitHub 源码，或直接试用已部署版。"
+            else "OpenCMO 是可免费试用的 AI CMO 海外增长控制台，每位用户都可以拥有自己的项目界面，扫描 SEO、AI 搜索、SERP 和海外社区机会。"
         )
         canonical_url = _public_url("/", route_locale)
         replacements = [
@@ -1216,7 +1241,9 @@ async def _shutdown_runtime_services():
 _INJECTABLE_KEYS = frozenset({
     "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENCMO_MODEL_DEFAULT",
     "TAVILY_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_AI_API_KEY",
-    "PAGESPEED_API_KEY",
+    "PAGESPEED_API_KEY", "GOOGLE_GSC_CREDENTIALS", "GOOGLE_GSC_SITE_URL",
+    "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY",
+    "ZHIPU_API_KEY", "DOUBAO_API_KEY",
 })
 
 
@@ -1232,6 +1259,72 @@ async def canonical_host_middleware(request: Request, call_next):
         target_url = request.url.replace(scheme=scheme, netloc=redirect_host)
         return RedirectResponse(str(target_url), status_code=308)
     return await call_next(request)
+
+
+@app.middleware("http")
+async def session_context_middleware(request: Request, call_next):
+    """Attach cookie session context and enforce account ownership for project APIs."""
+    await attach_request_context(request)
+
+    csrf = csrf_rejection(request)
+    if csrf is not None:
+        return csrf
+
+    path = request.url.path
+    has_session = bool(getattr(request.state, "current_user", None))
+    has_legacy_bearer = request_has_valid_bearer(request)
+
+    if is_session_auth_enforced() and requires_session_auth(path) and not has_session and not has_legacy_bearer:
+        return JSONResponse({"error": "Unauthorized", "error_code": "auth_required"}, status_code=401)
+
+    project_rejection = await reject_cross_account_project(request)
+    if project_rejection is not None:
+        return project_rejection
+
+    # Bind the active account to the LLM ContextVars so per-account settings
+    # (Reddit/Twitter/SMTP credentials, etc.) flow through downstream tools.
+    # When no session is attached (dev mode, bearer-only auth) we fall back to
+    # the admin account so tools still see system credentials.
+    from opencmo import llm, storage
+
+    account = getattr(request.state, "current_account", None)
+    account_id: int | None = None
+    if account and account.get("id"):
+        account_id = int(account["id"])
+    else:
+        try:
+            account_id = await storage.get_admin_account_id()
+        except Exception:
+            account_id = None
+
+    if account_id:
+        try:
+            settings_snapshot = await storage.list_account_settings(account_id)
+        except Exception:
+            settings_snapshot = {}
+        acct_token = llm.set_current_account_id(account_id)
+        snap_token = llm.set_current_account_settings(settings_snapshot)
+        try:
+            return await call_next(request)
+        finally:
+            llm.reset_current_account_settings(snap_token)
+            llm.reset_current_account_id(acct_token)
+
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def workspace_auth_middleware(request: Request, call_next):
+    """Protect workspace APIs when OPENCMO_WEB_TOKEN is configured."""
+    if request.method == "OPTIONS" or not requires_workspace_auth(request.url.path, request.method):
+        return await call_next(request)
+    if request_has_valid_bearer(request):
+        return await call_next(request)
+    return JSONResponse(
+        {"error": "Unauthorized", "error_code": "auth_required"},
+        status_code=401,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 @app.middleware("http")
@@ -1256,10 +1349,17 @@ async def byok_middleware(request: Request, call_next):
         return await call_next(request)
 
     # Filter to allowed keys only
-    filtered = {
-        k: v for k, v in user_keys.items()
-        if k in _INJECTABLE_KEYS and isinstance(v, str) and v.strip()
-    }
+    filtered: dict[str, str] = {}
+    for key, value in user_keys.items():
+        if key not in _INJECTABLE_KEYS or not isinstance(value, str) or not value.strip():
+            continue
+        if key == "OPENAI_BASE_URL":
+            try:
+                filtered[key] = normalize_external_https_url(value, field_name=key)
+            except ValueError:
+                continue
+        else:
+            filtered[key] = value.strip()
     if not filtered:
         return await call_next(request)
 
@@ -1284,10 +1384,344 @@ async def api_v1_health():
     })
 
 
+class _AuthSignupRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+    password: str = Field(..., min_length=8, max_length=4096)
+    name: str = Field("", max_length=120)
+    locale: str = Field("en", max_length=8)
+
+
+class _AuthLoginRequest(BaseModel):
+    email: str | None = Field(None, min_length=5, max_length=254)
+    password: str | None = Field(None, min_length=1, max_length=4096)
+    token: str | None = Field(None, min_length=1, max_length=4096)
+
+
+class _AuthVerifyEmailRequest(BaseModel):
+    user_id: int = Field(..., ge=1)
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class _AuthResendCodeRequest(BaseModel):
+    user_id: int = Field(..., ge=1)
+    locale: str = Field("en", max_length=8)
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
+
+
+def _request_ip(request: Request) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if forwarded_for:
+        return forwarded_for.split(",", 1)[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _auth_rate_limit_rejection(request: Request, scope: Literal["signup", "login"], identity: str = "") -> JSONResponse | None:
+    window = _env_positive_int("OPENCMO_AUTH_RATE_WINDOW_SECONDS", 300)
+    limit = _env_positive_int(
+        "OPENCMO_SIGNUP_RATE_LIMIT" if scope == "signup" else "OPENCMO_LOGIN_RATE_LIMIT",
+        5 if scope == "signup" else 10,
+    )
+    if window <= 0 or limit <= 0:
+        return None
+
+    now = time.monotonic()
+    cutoff = now - window
+    keys = [f"{scope}:ip:{_request_ip(request)}"]
+    normalized_identity = identity.strip().lower()
+    if normalized_identity:
+        keys.append(f"{scope}:identity:{normalized_identity}")
+
+    for key in keys:
+        _AUTH_RATE_BUCKETS[key] = [ts for ts in _AUTH_RATE_BUCKETS.get(key, []) if ts >= cutoff]
+        if len(_AUTH_RATE_BUCKETS[key]) >= limit:
+            return JSONResponse(
+                {"ok": False, "error": "rate_limited"},
+                status_code=429,
+                headers={"Retry-After": str(window)},
+            )
+
+    for key in keys:
+        _AUTH_RATE_BUCKETS.setdefault(key, []).append(now)
+    return None
+
+
+def _cookie_secure(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    scheme = forwarded_proto.split(",", 1)[0].strip() or request.url.scheme
+    return scheme == "https"
+
+
+def _auth_response_payload(user: dict, account: dict, usage: dict) -> dict:
+    return {
+        "ok": True,
+        "authenticated": True,
+        "user": user,
+        "account": account,
+        "is_admin": user.get("role") == "admin",
+        "usage": usage,
+    }
+
+
+async def _json_with_session(request: Request, user: dict, account: dict, status_code: int = 200) -> JSONResponse:
+    token, expires_at = await storage.create_session(user["id"])
+    usage = await storage.get_usage_status(account["id"])
+    response = JSONResponse(_auth_response_payload(user, account, usage), status_code=status_code)
+    response.set_cookie(
+        storage.SESSION_COOKIE_NAME,
+        token,
+        max_age=60 * 60 * 24 * 30,
+        expires=expires_at,
+        httponly=True,
+        secure=_cookie_secure(request),
+        samesite="lax",
+    )
+    return response
+
+
+@app.post("/api/v1/auth/signup")
+async def api_v1_auth_signup(payload: _AuthSignupRequest, request: Request):
+    limited = _auth_rate_limit_rejection(request, "signup", payload.email)
+    if limited is not None:
+        return limited
+    mode = storage.get_signup_mode()
+    if mode == "closed":
+        return JSONResponse({"ok": False, "error": "signup_closed"}, status_code=403)
+    if mode == "invite":
+        return JSONResponse({"ok": False, "error": "invite_required"}, status_code=403)
+    try:
+        user, account = await storage.create_user_with_account(payload.email, payload.password, payload.name)
+    except ValueError as exc:
+        status_code = 409 if str(exc) == "email_exists" else 400
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
+
+    # Issue a verification code and email it. The session cookie is not set
+    # until the user confirms the code via /api/v1/auth/verify-email.
+    code = await storage.create_verification_code(user["id"], purpose="signup")
+    send_result = await _send_verification_email(user["email"], code, payload.locale)
+    return JSONResponse(
+        {
+            "ok": True,
+            "needs_verification": True,
+            "user_id": user["id"],
+            "email": user["email"],
+            "dev_mode": bool(send_result.get("dev_mode")),
+        },
+        status_code=201,
+    )
+
+
+@app.post("/api/v1/auth/login")
+async def api_v1_auth_login(payload: _AuthLoginRequest, request: Request):
+    if payload.token and not payload.email:
+        if validate_web_token(payload.token):
+            return JSONResponse({"ok": True})
+        return JSONResponse({"ok": False, "error": "invalid_token"}, status_code=401)
+
+    if not payload.email or not payload.password:
+        return JSONResponse({"ok": False, "error": "email_password_required"}, status_code=400)
+    limited = _auth_rate_limit_rejection(request, "login", payload.email)
+    if limited is not None:
+        return limited
+    authenticated = await storage.authenticate_user(payload.email, payload.password)
+    if authenticated is None:
+        return JSONResponse({"ok": False, "error": "invalid_credentials"}, status_code=401)
+    user, account = authenticated
+    if not await storage.is_user_verified(user["id"]):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "email_not_verified",
+                "user_id": user["id"],
+                "email": user["email"],
+            },
+            status_code=403,
+        )
+    return await _json_with_session(request, user, account)
+
+
+async def _send_verification_email(email: str, code: str, locale: str) -> dict:
+    """Wrapper that swallows errors so signup/resend can always respond fast."""
+    from opencmo.tools.email_verification import send_verification_code
+
+    try:
+        return await send_verification_code(email, code, locale)
+    except Exception as exc:  # pragma: no cover - defensive: SMTP libs throw
+        logger.exception("verification email send failed for %s: %s", email, exc)
+        return {"ok": False, "error": str(exc)}
+
+
+@app.post("/api/v1/auth/verify-email")
+async def api_v1_auth_verify_email(payload: _AuthVerifyEmailRequest, request: Request):
+    user = await storage.get_user_by_id(payload.user_id)
+    if user is None:
+        return JSONResponse({"ok": False, "error": "user_not_found"}, status_code=404)
+
+    if await storage.is_user_verified(payload.user_id):
+        return JSONResponse({"ok": False, "error": "already_verified"}, status_code=400)
+
+    result = await storage.consume_verification_code(payload.user_id, payload.code, purpose="signup")
+    if not result.get("ok"):
+        error = result.get("error", "code_invalid")
+        status_code = 429 if error == "code_locked" else 400
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": error,
+                "remaining_attempts": int(result.get("remaining_attempts", 0)),
+            },
+            status_code=status_code,
+        )
+
+    await storage.mark_user_verified(payload.user_id)
+    refreshed = await storage.get_user_by_id(payload.user_id)
+    account = await storage.get_user_account(payload.user_id)
+    if refreshed is None or account is None:
+        return JSONResponse({"ok": False, "error": "account_unavailable"}, status_code=500)
+    return await _json_with_session(request, refreshed, account)
+
+
+@app.post("/api/v1/auth/resend-code")
+async def api_v1_auth_resend_code(payload: _AuthResendCodeRequest, request: Request):
+    user = await storage.get_user_by_id(payload.user_id)
+    if user is None:
+        return JSONResponse({"ok": False, "error": "user_not_found"}, status_code=404)
+    if await storage.is_user_verified(payload.user_id):
+        return JSONResponse({"ok": False, "error": "already_verified"}, status_code=400)
+
+    # 60s cooldown between sends.
+    last_sent = await storage.last_verification_send_at(payload.user_id, "signup")
+    cooldown = storage.DEFAULT_RESEND_COOLDOWN_SECONDS
+    if last_sent is not None:
+        from datetime import datetime, timezone
+
+        elapsed = (datetime.now(timezone.utc) - last_sent).total_seconds()
+        if elapsed < cooldown:
+            retry_after = max(1, int(cooldown - elapsed))
+            return JSONResponse(
+                {"ok": False, "error": "resend_cooldown", "retry_after_seconds": retry_after},
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    # Hourly send cap.
+    recent = await storage.recent_verification_send_count(payload.user_id, "signup", within_seconds=3600)
+    if recent >= storage.DEFAULT_HOURLY_SEND_LIMIT:
+        return JSONResponse(
+            {"ok": False, "error": "hourly_limit_reached", "retry_after_seconds": 3600},
+            status_code=429,
+            headers={"Retry-After": "3600"},
+        )
+
+    code = await storage.create_verification_code(payload.user_id, purpose="signup")
+    send_result = await _send_verification_email(user["email"], code, payload.locale)
+    return JSONResponse(
+        {
+            "ok": True,
+            "dev_mode": bool(send_result.get("dev_mode")),
+        }
+    )
+
+
+@app.post("/api/v1/auth/logout")
+async def api_v1_auth_logout(request: Request):
+    await storage.delete_session(request.cookies.get(storage.SESSION_COOKIE_NAME, ""))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(storage.SESSION_COOKIE_NAME)
+    return response
+
+
+@app.get("/api/v1/auth/me")
+async def api_v1_auth_me(request: Request):
+    user = getattr(request.state, "current_user", None)
+    account = getattr(request.state, "current_account", None)
+    if not user or not account:
+        return JSONResponse({"authenticated": False}, status_code=200)
+    usage = await storage.get_usage_status(account["id"])
+    return JSONResponse(_auth_response_payload(user, account, usage))
+
+
+@app.get("/api/v1/account/usage")
+async def api_v1_account_usage(request: Request):
+    account_id = await get_request_account_id(request)
+    return JSONResponse(await storage.get_usage_status(account_id))
+
+
+def _admin_allowed(request: Request) -> bool:
+    return is_admin_request(request) or request_has_valid_bearer(request)
+
+
+@app.get("/api/v1/admin/summary")
+async def api_v1_admin_summary(request: Request):
+    if not _admin_allowed(request):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    return JSONResponse(await storage.get_admin_summary())
+
+
+@app.post("/api/v1/admin/accounts/{account_id}/disable")
+async def api_v1_admin_disable_account(account_id: int, request: Request):
+    if not _admin_allowed(request):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    ok = await storage.set_account_status(account_id, "disabled")
+    return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+
+
+@app.post("/api/v1/admin/accounts/{account_id}/enable")
+async def api_v1_admin_enable_account(account_id: int, request: Request):
+    if not _admin_allowed(request):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    ok = await storage.set_account_status(account_id, "active")
+    return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+
+
+class _ExtendTrialRequest(BaseModel):
+    days: int = Field(..., ge=1, le=365)
+
+
+@app.post("/api/v1/admin/accounts/{account_id}/extend-trial")
+async def api_v1_admin_extend_trial(account_id: int, payload: _ExtendTrialRequest, request: Request):
+    if not _admin_allowed(request):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    ok = await storage.extend_account_trial(account_id, payload.days)
+    return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+
+
+class _QuotaRequest(BaseModel):
+    max_projects: int | None = Field(None, ge=0)
+    daily_scan_limit: int | None = Field(None, ge=0)
+    monthly_report_limit: int | None = Field(None, ge=0)
+
+
+@app.post("/api/v1/admin/accounts/{account_id}/quota")
+async def api_v1_admin_update_quota(account_id: int, payload: _QuotaRequest, request: Request):
+    if not _admin_allowed(request):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    ok = await storage.update_account_quota(
+        account_id,
+        max_projects=payload.max_projects,
+        daily_scan_limit=payload.daily_scan_limit,
+        monthly_report_limit=payload.monthly_report_limit,
+    )
+    return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+
+
+@app.get("/api/v1/auth/legacy-token-check")
+async def api_v1_auth_legacy_token_check(request: Request):
+    if request_has_valid_bearer(request):
+        return JSONResponse({"ok": True})
+    return JSONResponse({"ok": False, "error": "invalid_token"}, status_code=401)
+
+
 # ---------------------------------------------------------------------------
 # Include domain routers
 # ---------------------------------------------------------------------------
 
+from opencmo.web.routers.ai_models import router as ai_models_router
 from opencmo.web.routers.approvals import router as approvals_router
 from opencmo.web.routers.blog_gen import router as blog_gen_router
 from opencmo.web.routers.brand_kit import router as brand_kit_router
@@ -1327,6 +1761,7 @@ app.include_router(performance_router)
 app.include_router(quick_actions_router)
 app.include_router(github_router)
 app.include_router(blog_gen_router)
+app.include_router(ai_models_router)
 
 
 # ---------------------------------------------------------------------------
@@ -1334,11 +1769,6 @@ app.include_router(blog_gen_router)
 # small, public, and tightly coupled to the marketing site copy. Keep these
 # BEFORE the SPA catch-all below or they'll be swallowed.
 # ---------------------------------------------------------------------------
-
-from typing import Literal  # noqa: E402
-from typing import Optional as _Optional
-
-from pydantic import BaseModel, Field  # noqa: E402
 
 
 class _WaitlistSubmit(BaseModel):
@@ -1409,6 +1839,14 @@ for _old, _new in _REDIRECTS_301.items():
         )
 
 
+async def _redirect_workspace_to_console(request: Request) -> RedirectResponse:
+    query = f"?{request.url.query}" if request.url.query else ""
+    return RedirectResponse(url=f"/console{query}", status_code=301)
+
+
+app.add_api_route("/workspace", _redirect_workspace_to_console, methods=["GET", "HEAD"])
+
+
 # ---------------------------------------------------------------------------
 # SPA mount — /app/ serves React frontend
 # ---------------------------------------------------------------------------
@@ -1432,7 +1870,19 @@ async def spa_catchall(request: Request, full_path: str = ""):
         if spa_root in asset.parents and asset.exists() and asset.is_file():
             import mimetypes
             ct = mimetypes.guess_type(str(asset))[0] or "application/octet-stream"
-            return StreamingResponse(open(asset, "rb"), media_type=ct)
+            # Vite emits content-hashed files under assets/ — cache them
+            # forever. Other files (logo, contact-qr, etc.) can be swapped in
+            # place, so keep them revalidated.
+            cache_control = (
+                "public, max-age=31536000, immutable"
+                if full_path.startswith("assets/")
+                else "no-cache"
+            )
+            return StreamingResponse(
+                open(asset, "rb"),
+                media_type=ct,
+                headers={"Cache-Control": cache_control},
+            )
 
     new_visitor_id: str | None = None
     try:
@@ -1447,6 +1897,9 @@ async def spa_catchall(request: Request, full_path: str = ""):
 
     # SPA fallback — always return index.html
     response = HTMLResponse(rendered_html)
+    # The shell references content-hashed assets that change every build, so it
+    # must be revalidated to avoid serving a stale shell (blank page) post-deploy.
+    response.headers["Cache-Control"] = "no-cache"
     if _is_app_surface(full_path):
         response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
     if new_visitor_id:

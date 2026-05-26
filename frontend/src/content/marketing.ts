@@ -39,9 +39,9 @@ export type BlogArticle = {
 };
 
 export const PUBLIC_HOME_NAV: PublicNavItem[] = [
+  { href: "/console", label: "landing.navProduct" },
   { href: "/services", label: "landing.navServices" },
-  { href: "/workspace", label: "landing.navOpenSource" },
-  { href: "/sample-audit", label: "landing.navAuditExample" },
+  { href: "/open-source", label: "landing.navOpenSource" },
   { href: "/blog", label: "landing.navBlog" },
   { href: "/contact", label: "landing.navContact" },
 ];

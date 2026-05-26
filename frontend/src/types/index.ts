@@ -1,5 +1,6 @@
 export interface Project {
   id: number;
+  account_id?: number;
   brand_name: string;
   url: string;
   category: string;
@@ -7,6 +8,75 @@ export interface Project {
   latest_monitoring?: MonitoringSummary | null;
   latest_reports?: LatestReports;
   pending_approvals?: number;
+}
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  role: "user" | "admin";
+  status: "active" | "disabled";
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AuthAccount {
+  id: number;
+  name: string;
+  plan: string;
+  status: "active" | "disabled";
+  trial_started_at: string;
+  trial_ends_at: string;
+  max_projects: number;
+  daily_scan_limit: number;
+  monthly_report_limit: number;
+  created_at: string;
+}
+
+export interface UsageBucket {
+  used: number;
+  limit: number;
+}
+
+export interface AccountUsage {
+  plan: string;
+  status: string;
+  trial_started_at: string;
+  trial_ends_at: string;
+  remaining_days: number;
+  projects: UsageBucket;
+  daily_scans: UsageBucket;
+  monthly_reports: UsageBucket;
+}
+
+export interface AdminSummary {
+  total_users: number;
+  new_users_today: number;
+  active_trial_accounts: number;
+  expired_trial_accounts: number;
+  total_projects: number;
+  projects_created_today: number;
+  scans_today: number;
+  reports_this_month: number;
+  failed_tasks_24h: number;
+  high_usage_accounts: Array<{
+    id: number;
+    name: string;
+    status: string;
+    plan: string;
+    usage_count: number;
+  }>;
+  recent_users: AuthUser[];
+  recent_accounts: AuthAccount[];
+  recent_failed_tasks: Array<{
+    task_id: string;
+    kind: string;
+    project_id: number | null;
+    status: string;
+    error: { message?: string };
+    created_at: string;
+    updated_at: string;
+  }>;
 }
 
 export interface SiteStats {
@@ -68,7 +138,7 @@ export interface TaskRecord {
   project_id: number;
   job_type?: string;
   report_kind?: string;
-  status: "pending" | "running" | "completed" | "failed";
+  status: "pending" | "running" | "completed" | "failed" | "cancelled" | "canceled";
   created_at: string;
   completed_at: string | null;
   error: string | null;
@@ -461,6 +531,7 @@ export interface ReportRecord {
   project_id: number;
   kind: ReportKind;
   audience: ReportAudience;
+  locale: string;
   version: number;
   is_latest: boolean;
   source_run_id: number | null;
@@ -476,6 +547,7 @@ export interface ReportRecord {
 
 export interface ReportBundle {
   kind: ReportKind;
+  locale?: string;
   human: ReportRecord;
   agent: ReportRecord;
 }
@@ -517,10 +589,22 @@ export interface AISettings {
   anthropic_key_masked: string;
   google_ai_key_set: boolean;
   google_ai_key_masked: string;
+  moonshot_key_set: boolean;
+  moonshot_key_masked: string;
+  dashscope_key_set: boolean;
+  dashscope_key_masked: string;
+  deepseek_key_set: boolean;
+  deepseek_key_masked: string;
+  zhipu_key_set: boolean;
+  zhipu_key_masked: string;
+  doubao_key_set: boolean;
+  doubao_key_masked: string;
   geo_chatgpt_enabled: boolean;
   // SEO
   pagespeed_key_set: boolean;
   pagespeed_key_masked: string;
+  gsc_credentials_set: boolean;
+  gsc_site_url: string;
   // Search (Tavily)
   tavily_key_set: boolean;
   tavily_key_masked: string;
@@ -536,6 +620,10 @@ export interface AISettings {
   smtp_port: string;
   smtp_user: string;
   report_email: string;
+  // True when no per-account SMTP is set but the shared system SMTP can
+  // still deliver mail (admin account / env). Used by the UI to surface a
+  // hint that branded emails will go out under the system identity.
+  system_smtp_active?: boolean;
 }
 
 // GitHub Leads

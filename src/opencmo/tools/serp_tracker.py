@@ -30,6 +30,17 @@ class SerpResult:
     error: str | None
 
 
+def _domain_matches(domain: str, target: str) -> bool:
+    """Match a SERP result's domain against the project's target domain.
+
+    Strict equality plus subdomain support, so ``ai.com`` no longer matches
+    ``openai.com`` (the old ``target in domain`` substring check).
+    """
+    if not domain or not target:
+        return False
+    return domain == target or domain.endswith("." + target)
+
+
 # ---------------------------------------------------------------------------
 # Provider ABC
 # ---------------------------------------------------------------------------
@@ -98,7 +109,7 @@ class CrawlSerpProvider(SerpProvider):
             target = target_domain.lower().removeprefix("www.")
             for i, link in enumerate(links[:num_results]):
                 domain = urlparse(link).netloc.lower().removeprefix("www.")
-                if target in domain:
+                if _domain_matches(domain, target):
                     return SerpResult(
                         position=i + 1,
                         url_found=link,
@@ -133,12 +144,13 @@ class CrawlSerpProvider(SerpProvider):
 class DataForSeoProvider(SerpProvider):
     name = "dataforseo"
     status = "stub"
+    status_reason = "DataForSEO SERP provider is not implemented yet"
 
     @property
     def is_enabled(self) -> bool:
-
-        from opencmo import llm
-        return bool(llm.get_key("DATAFORSEO_LOGIN") and llm.get_key("DATAFORSEO_PASSWORD"))
+        # Keep the stub visible in the registry without allowing credentials or
+        # provider ordering to select a non-functional provider for live checks.
+        return False
 
     async def check_ranking(
         self, keyword: str, target_domain: str, num_results: int = 20
@@ -148,7 +160,7 @@ class DataForSeoProvider(SerpProvider):
             url_found=None,
             total_results=0,
             provider=self.name,
-            error="DataForSEO provider not implemented yet",
+            error=self.status_reason,
         )
 
 
@@ -162,33 +174,43 @@ class TavilySerpProvider(SerpProvider):
 
     def __init__(self) -> None:
         self._client: AsyncTavilyClient | None = None
+        self._client_api_key: str | None = None
 
-    def _get_client(self) -> AsyncTavilyClient:
-        if self._client is None:
+    def _get_client(self, api_key: str) -> AsyncTavilyClient:
+        if self._client is None or self._client_api_key != api_key:
             from tavily import AsyncTavilyClient as _AsyncTavilyClient
 
-            self._client = _AsyncTavilyClient()
+            self._client = _AsyncTavilyClient(api_key=api_key)
+            self._client_api_key = api_key
         return self._client
 
     @property
     def is_enabled(self) -> bool:
+        from opencmo.tools.tavily_helper import tavily_available
 
-        from opencmo import llm
-        return bool(llm.get_key("TAVILY_API_KEY"))
+        return tavily_available()
 
     async def check_ranking(
         self, keyword: str, target_domain: str, num_results: int = 20
     ) -> SerpResult:
         try:
-            client = self._get_client()
-            response = await client.search(query=keyword, max_results=num_results)
-            results = response.get("results", [])
+            from opencmo.tools.tavily_helper import tavily_search
+
+            results = await tavily_search(keyword, max_results=num_results)
+            if results is None:
+                return SerpResult(
+                    position=None,
+                    url_found=None,
+                    total_results=0,
+                    provider=self.name,
+                    error="Tavily unavailable",
+                )
 
             target = target_domain.lower().removeprefix("www.")
             for i, item in enumerate(results):
-                url = item.get("url", "")
+                url = item.url
                 domain = urlparse(url).netloc.lower().removeprefix("www.")
-                if target in domain:
+                if _domain_matches(domain, target):
                     return SerpResult(
                         position=i + 1,
                         url_found=url,

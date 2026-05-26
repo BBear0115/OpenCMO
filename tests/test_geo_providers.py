@@ -10,13 +10,19 @@ from opencmo.tools.geo_providers import (
     ChatGPTProvider,
     ClaudeProvider,
     DeepSeekProvider,
+    DefaultLLMProvider,
     DoubaoProvider,
     GeminiProvider,
+    GeoProviderResult,
     KimiProvider,
     PerplexityProvider,
     QwenProvider,
     ZhipuProvider,
     _analyze_text,
+    _match_brand_in_text,
+    get_enabled_providers,
+    reset_brand_aliases,
+    set_brand_aliases,
 )
 
 
@@ -31,11 +37,11 @@ def _use_light_profile(monkeypatch):
 
 
 def test_geo_provider_registry():
-    assert len(GEO_PROVIDER_REGISTRY) == 11
+    assert len(GEO_PROVIDER_REGISTRY) == 13
     names = {p.name for p in GEO_PROVIDER_REGISTRY}
     assert names == {
         "Default LLM", "Perplexity", "You.com", "ChatGPT", "Claude", "Gemini",
-        "Kimi", "Qwen", "DeepSeek", "Zhipu GLM", "Doubao",
+        "Kimi", "Qwen", "DeepSeek", "Zhipu GLM", "Doubao", "MetaSo", "360 AI",
     }
 
 
@@ -110,6 +116,96 @@ def test_analyze_text_multiple_mentions():
 def test_analyze_text_case_insensitive():
     mentioned, count, pos = _analyze_text("Try crawl4ai for scraping", "Crawl4AI")
     assert mentioned is True
+
+
+# ---------------------------------------------------------------------------
+# Word-boundary + alias matching
+# ---------------------------------------------------------------------------
+
+
+def test_word_boundary_blocks_partial_substring():
+    # "Apple" must not match "Pineapple"
+    mentioned, count, _ = _match_brand_in_text("Pineapple is fruit", "Apple")
+    assert mentioned is False
+    assert count == 0
+
+
+def test_word_boundary_allows_punctuation():
+    # ASCII brand should still match when followed by punctuation/whitespace
+    mentioned, count, _ = _match_brand_in_text(
+        "Linear, Notion, and Asana are tools.", "Linear"
+    )
+    assert mentioned is True
+    assert count == 1
+
+
+def test_alias_recovers_spaced_variant():
+    # "OpenAI" with alias "Open AI" must match text that says "Open AI"
+    mentioned, count, _ = _match_brand_in_text(
+        "I use Open AI for prompts.", "OpenAI", aliases=["Open AI"]
+    )
+    assert mentioned is True
+    assert count == 1
+
+
+def test_aliases_dedup_normalized_duplicates():
+    # Aliases listed in different cases collapse to one matcher
+    mentioned, count, _ = _match_brand_in_text(
+        "Open AI is everywhere.", "OpenAI", aliases=["Open AI", "open ai", "OPEN AI"]
+    )
+    assert mentioned is True
+    assert count == 1
+
+
+def test_cjk_brand_matches_literal():
+    mentioned, count, _ = _match_brand_in_text(
+        "我们团队最近换到飞书做协作，飞书的体验不错。", "飞书"
+    )
+    assert mentioned is True
+    assert count == 2
+
+
+def test_position_takes_earliest_alias_match():
+    # primary appears later than alias → position should reflect alias's earlier hit
+    mentioned, count, pos = _match_brand_in_text(
+        "Open AI launched. Later, OpenAI shipped more.",
+        "OpenAI",
+        aliases=["Open AI"],
+    )
+    assert mentioned is True
+    assert count == 2
+    assert pos is not None and pos < 50  # earliest match is in first half
+
+
+def test_aliases_contextvar_propagates_to_analyze_text():
+    token = set_brand_aliases(["Open AI"])
+    try:
+        mentioned, count, _ = _analyze_text("Open AI is here", "OpenAI")
+    finally:
+        reset_brand_aliases(token)
+    assert mentioned is True
+    assert count == 1
+
+
+# ---------------------------------------------------------------------------
+# Provider dedup
+# ---------------------------------------------------------------------------
+
+
+def test_dedup_drops_default_when_chatgpt_explicit(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENCMO_GEO_CHATGPT", "1")
+    names = [p.name for p in get_enabled_providers()]
+    assert "ChatGPT" in names
+    assert "Default LLM" not in names
+
+
+def test_dedup_keeps_default_when_chatgpt_not_opted_in(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("OPENCMO_GEO_CHATGPT", raising=False)
+    names = [p.name for p in get_enabled_providers()]
+    assert "Default LLM" in names
+    assert "ChatGPT" not in names
 
 
 # ---------------------------------------------------------------------------
@@ -241,3 +337,202 @@ async def test_provider_failure_graceful():
         assert result.mentioned is False
         assert result.error is not None
         assert "network error" in result.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_cls",
+    [
+        DefaultLLMProvider,
+        ChatGPTProvider,
+        KimiProvider,
+        QwenProvider,
+        DeepSeekProvider,
+        ZhipuProvider,
+        DoubaoProvider,
+    ],
+)
+async def test_llm_api_provider_exception_status_is_error(provider_cls):
+    """LLM-backed provider exceptions should not look like ok/no-mention."""
+    provider = provider_cls()
+
+    with (
+        patch(
+            "opencmo.llm.chat_completion_messages",
+            new=AsyncMock(side_effect=Exception("api failed")),
+        ),
+        patch("opencmo.llm.get_model", new=AsyncMock(return_value="test-model")),
+        patch("opencmo.llm.get_key", return_value="test-key"),
+    ):
+        result = await provider._check_single_query("Crawl4AI", "query")
+
+    assert result.mentioned is False
+    assert result.error == "api failed"
+    assert result.source_status == "error"
+
+
+@pytest.mark.asyncio
+async def test_claude_provider_exception_status_is_error():
+    provider = ClaudeProvider()
+
+    with (
+        patch("opencmo.tools.geo_providers._HAS_ANTHROPIC", True),
+        patch("opencmo.tools.geo_providers.anthropic") as mock_anthropic,
+        patch("opencmo.llm.get_key", return_value="test-key"),
+    ):
+        mock_client = AsyncMock()
+        mock_client.messages.create = AsyncMock(side_effect=Exception("anthropic failed"))
+        mock_anthropic.AsyncAnthropic.return_value = mock_client
+
+        result = await provider._check_single_query("Crawl4AI", "query")
+
+    assert result.mentioned is False
+    assert result.error == "anthropic failed"
+    assert result.source_status == "error"
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_exception_status_is_error():
+    provider = GeminiProvider()
+
+    with (
+        patch("opencmo.tools.geo_providers._HAS_GENAI", True),
+        patch("opencmo.tools.geo_providers.genai") as mock_genai,
+        patch("opencmo.llm.get_key", return_value="test-key"),
+    ):
+        mock_model = AsyncMock()
+        mock_model.generate_content_async = AsyncMock(side_effect=Exception("gemini failed"))
+        mock_genai.GenerativeModel.return_value = mock_model
+
+        result = await provider._check_single_query("Crawl4AI", "query")
+
+    assert result.mentioned is False
+    assert result.error == "gemini failed"
+    assert result.source_status == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_cls",
+    [
+        DefaultLLMProvider,
+        ChatGPTProvider,
+        KimiProvider,
+        QwenProvider,
+        DeepSeekProvider,
+        ZhipuProvider,
+        DoubaoProvider,
+    ],
+)
+async def test_llm_api_provider_empty_response_status_is_empty(provider_cls):
+    """Empty API responses should be unobservable, not ok/no-mention."""
+    provider = provider_cls()
+
+    with (
+        patch("opencmo.llm.chat_completion_messages", new=AsyncMock(return_value="")),
+        patch("opencmo.llm.get_model", new=AsyncMock(return_value="test-model")),
+        patch("opencmo.llm.get_key", return_value="test-key"),
+    ):
+        result = await provider._check_single_query("Crawl4AI", "query")
+
+    assert result.mentioned is False
+    assert result.error is None
+    assert result.source_status == "empty"
+
+
+@pytest.mark.asyncio
+async def test_claude_provider_empty_response_status_is_empty():
+    provider = ClaudeProvider()
+    mock_response = MagicMock()
+    mock_response.content = []
+
+    with (
+        patch("opencmo.tools.geo_providers._HAS_ANTHROPIC", True),
+        patch("opencmo.tools.geo_providers.anthropic") as mock_anthropic,
+        patch("opencmo.llm.get_key", return_value="test-key"),
+    ):
+        mock_client = AsyncMock()
+        mock_client.messages.create = AsyncMock(return_value=mock_response)
+        mock_anthropic.AsyncAnthropic.return_value = mock_client
+
+        result = await provider._check_single_query("Crawl4AI", "query")
+
+    assert result.mentioned is False
+    assert result.error is None
+    assert result.source_status == "empty"
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_empty_response_status_is_empty():
+    provider = GeminiProvider()
+    mock_response = MagicMock()
+    mock_response.text = ""
+
+    with (
+        patch("opencmo.tools.geo_providers._HAS_GENAI", True),
+        patch("opencmo.tools.geo_providers.genai") as mock_genai,
+        patch("opencmo.llm.get_key", return_value="test-key"),
+    ):
+        mock_model = AsyncMock()
+        mock_model.generate_content_async = AsyncMock(return_value=mock_response)
+        mock_genai.GenerativeModel.return_value = mock_model
+
+        result = await provider._check_single_query("Crawl4AI", "query")
+
+    assert result.mentioned is False
+    assert result.error is None
+    assert result.source_status == "empty"
+
+
+@pytest.mark.asyncio
+async def test_api_provider_blocked_response_status_is_blocked():
+    provider = DefaultLLMProvider()
+
+    with patch(
+        "opencmo.llm.chat_completion_messages",
+        new=AsyncMock(return_value="Access denied. Too many requests."),
+    ):
+        result = await provider._check_single_query("Crawl4AI", "query")
+
+    assert result.mentioned is False
+    assert result.error is None
+    assert result.source_status == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_provider_multi_aggregates_error_and_empty_statuses():
+    provider = KimiProvider()
+
+    async def fake_check(_brand_name, query):
+        if query == "empty query":
+            return GeoProviderResult(
+                platform=provider.name,
+                mentioned=False,
+                mention_count=0,
+                position_pct=None,
+                content_snippet="",
+                error=None,
+                query=query,
+                source_status="empty",
+            )
+        return GeoProviderResult(
+            platform=provider.name,
+            mentioned=False,
+            mention_count=0,
+            position_pct=None,
+            content_snippet="",
+            error="api failed",
+            query=query,
+            source_status="error",
+        )
+
+    with (
+        patch("opencmo.tools.geo_providers._get_query_templates", return_value=["empty query", "error query"]),
+        patch.object(provider, "_check_single_query", side_effect=fake_check),
+    ):
+        result = await provider.check_visibility_multi("Crawl4AI", "web scraping")
+
+    assert result.mentioned is False
+    assert result.error == "api failed"
+    assert result.source_status == "error"
+    assert [r.source_status for r in result.per_query_results] == ["empty", "error"]
