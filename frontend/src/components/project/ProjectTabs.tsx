@@ -45,6 +45,7 @@ const TAB_GROUPS: Array<{
     activeBg: "bg-emerald-600 text-white shadow-sm shadow-emerald-200",
     tabs: [
       { path: "/content", labelKey: "project.content" },
+      { path: "/website-ops", labelKey: "project.websiteOps" },
       { path: "/brand-kit", labelKey: "project.brandKit" },
       { path: "/github-leads", labelKey: "project.githubLeads" },
       { path: "/monitors", labelKey: "project.monitors" },

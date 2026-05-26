@@ -16,8 +16,8 @@ COPY pyproject.toml README.md ./
 COPY src/ ./src/
 RUN pip install --no-cache-dir -e ".[all]"
 # Install system deps for Chromium (used by crawl4ai), then set up crawl4ai
-RUN playwright install-deps chromium \
-    && crawl4ai-setup || true
+RUN timeout 90s playwright install-deps chromium \
+    && timeout 90s crawl4ai-setup || true
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 VOLUME ["/data"]
 ENV OPENCMO_DB_PATH=/data/data.db

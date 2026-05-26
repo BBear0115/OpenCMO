@@ -8,6 +8,8 @@ services:
     env_file:
       - .env
     restart: unless-stopped
+    extra_hosts:
+      -  host.docker.internal:${OPENCMO_WEBSITE_OPS_HOST_GATEWAY:-host-gateway}
 
 volumes:
   opencmo_data:

@@ -1722,6 +1722,7 @@ async def api_v1_auth_legacy_token_check(request: Request):
 # ---------------------------------------------------------------------------
 
 from opencmo.web.routers.ai_models import router as ai_models_router
+from opencmo.web.routers.website_ops import router as website_ops_router
 from opencmo.web.routers.approvals import router as approvals_router
 from opencmo.web.routers.blog_gen import router as blog_gen_router
 from opencmo.web.routers.brand_kit import router as brand_kit_router
@@ -1762,6 +1763,7 @@ app.include_router(quick_actions_router)
 app.include_router(github_router)
 app.include_router(blog_gen_router)
 app.include_router(ai_models_router)
+app.include_router(website_ops_router)
 
 
 # ---------------------------------------------------------------------------

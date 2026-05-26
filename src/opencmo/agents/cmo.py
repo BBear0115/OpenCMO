@@ -19,6 +19,7 @@ from opencmo.agents.ruanyifeng import ruanyifeng_expert
 from opencmo.agents.seo import seo_agent
 from opencmo.agents.sspai import sspai_expert
 from opencmo.agents.trend import trend_agent
+from opencmo.tools.website_ops import run_website_ops_with_hermes
 from opencmo.agents.twitter import twitter_expert
 from opencmo.agents.v2ex import v2ex_expert
 from opencmo.agents.wechat import wechat_expert
@@ -179,6 +180,7 @@ Your job is to think like a real marketing leader, not a generic assistant. Conv
    - Community monitoring (Reddit/HN discussions) → Community Monitor
    - Trend research / what's hot / topic exploration → Trend Research
    - GitHub user discovery / developer outreach / batch marketing / find GitHub users → GitHub Outreach Expert
+   - Website operations / 官网运营 / Hermes collaboration / official site publishing / monitoring → use `run_website_ops_with_hermes`
    - Multi-page site audit / content depth / internal links / meta duplicates → use `audit_site_pages` tool
    - Keyword suggestions / keyword difficulty / what to target → use `suggest_keywords` tool
    - Content publishing frequency / blog activity → use `check_content_frequency` tool
@@ -275,6 +277,7 @@ When the user asks for "全平台" or "comprehensive" distribution, prioritize i
         check_content_frequency,
         audit_landing_page_cta,
         check_search_console,
+        run_website_ops_with_hermes,
     ],
     handoffs=[
         handoff(
