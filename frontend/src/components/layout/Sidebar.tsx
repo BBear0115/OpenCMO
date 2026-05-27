@@ -6,6 +6,7 @@ import {
   CheckSquare,
   FolderOpen,
   ShieldCheck,
+  Globe2,
   Settings,
   X,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import { useAuth } from "../auth/useAuth";
 const NAV: { to: string; labelKey: TranslationKey; icon: typeof LayoutDashboard }[] = [
   { to: "/console", labelKey: "nav.dashboard", icon: LayoutDashboard },
   { to: "/approvals", labelKey: "nav.approvals", icon: CheckSquare },
+  { to: "/website-ops", labelKey: "nav.websiteOps", icon: Globe2 },
   { to: "/chat", labelKey: "nav.aiChat", icon: MessageSquare },
 ];
 

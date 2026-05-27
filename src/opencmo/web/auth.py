@@ -75,6 +75,42 @@ def validate_web_token(candidate: str) -> bool:
     return bool(token) and hmac.compare_digest((candidate or "").strip(), token)
 
 
+def is_login_bypass_enabled() -> bool:
+    value = os.environ.get("OPENCMO_BYPASS_LOGIN", "").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
+async def get_bypass_session_context() -> dict | None:
+    account_id = await storage.get_admin_account_id()
+    account = await storage.get_account(account_id)
+    db = await storage.get_db()
+    try:
+        cursor = await db.execute(
+            """SELECT u.id, u.email, u.name, u.role, u.status, u.created_at, u.last_login_at
+               FROM users u
+               JOIN account_members m ON m.user_id = u.id
+               WHERE m.account_id = ?
+               ORDER BY CASE u.role WHEN 'admin' THEN 0 ELSE 1 END, u.id
+               LIMIT 1""",
+            (account_id,),
+        )
+        row = await cursor.fetchone()
+    finally:
+        await db.close()
+    if not row or not account:
+        return None
+    user = {
+        "id": row[0],
+        "email": row[1],
+        "name": row[2],
+        "role": row[3],
+        "status": row[4],
+        "created_at": row[5],
+        "last_login_at": row[6],
+    }
+    return {"user": user, "account": account, "is_admin": user.get("role") == "admin"}
+
+
 def is_session_auth_enforced() -> bool:
     value = os.environ.get("OPENCMO_REQUIRE_SESSION_AUTH", "").strip().lower()
     if value in {"1", "true", "yes", "on"}:
@@ -110,6 +146,8 @@ def has_valid_same_origin(request: Request) -> bool:
 async def attach_request_context(request: Request) -> dict | None:
     token = request.cookies.get(storage.SESSION_COOKIE_NAME, "")
     context = await storage.get_session_context(token)
+    if context is None and is_login_bypass_enabled():
+        context = await get_bypass_session_context()
     request.state.current_user = context["user"] if context else None
     request.state.current_account = context["account"] if context else None
     request.state.is_admin = bool(context and context["is_admin"])

@@ -103,8 +103,12 @@ function RunRow({ run, onRollback }: { run: WebsiteOpsRun; onRollback: (runId: n
   );
 }
 
+const WEBSITE_OPS_PROJECT_ID = 2;
+
 export function WebsiteOpsPage() {
-  const projectId = Number(useParams().id);
+  const routeProjectId = Number(useParams().id);
+  const standalone = !Number.isFinite(routeProjectId);
+  const projectId = standalone ? WEBSITE_OPS_PROJECT_ID : routeProjectId;
   const projectQuery = useProject(projectId);
   const queryClient = useQueryClient();
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
@@ -191,12 +195,16 @@ export function WebsiteOpsPage() {
     <div className="mx-auto max-w-7xl px-4 py-8">
       <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <Link to={`/projects/${projectId}`} className="text-sm text-slate-500 hover:text-slate-900">
-            {projectQuery.data?.brand_name ?? "Project"}
-          </Link>
-          <h1 className="mt-1 text-2xl font-semibold text-slate-950">Website Ops</h1>
+          {standalone ? (
+            <p className="text-sm text-slate-500">OpenCMO</p>
+          ) : (
+            <Link to={`/projects/${projectId}`} className="text-sm text-slate-500 hover:text-slate-900">
+              {projectQuery.data?.brand_name ?? "Project"}
+            </Link>
+          )}
+          <h1 className="mt-1 text-2xl font-semibold text-slate-950">官网运营</h1>
           <p className="mt-1 max-w-3xl text-sm text-slate-500">
-            Hermes and Website Agent collaborate on monitoring, publishing, verification, and rollback for zhangxiaojiang.com.
+            Hermes 与 Website Agent 协作处理官网监控、发布、验证和回滚。
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -217,7 +225,7 @@ export function WebsiteOpsPage() {
         </div>
       </div>
 
-      <ProjectTabs projectId={projectId} />
+      {!standalone && <ProjectTabs projectId={projectId} />}
 
       <section className="mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-md border border-slate-200 bg-white p-4">

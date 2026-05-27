@@ -8,8 +8,6 @@ import { LandingPage } from "./pages/LandingPage";
 import { PublicServicePage, type PublicServicePageKind } from "./pages/PublicServicePage";
 import { ServicesPage } from "./pages/ServicesPage";
 import { HostedWaitlistPage } from "./pages/HostedWaitlistPage";
-import { SignupPage } from "./pages/SignupPage";
-import { LoginPage } from "./pages/LoginPage";
 import { VerifyEmailPage } from "./pages/VerifyEmailPage";
 import { AdminPage } from "./pages/AdminPage";
 import { BlogPage } from "./pages/BlogPage";
@@ -112,7 +110,7 @@ function AppRoutes() {
 
   return (
     <Routes>
-      <Route path="/" element={<LandingPage />} />
+      <Route path="/" element={<Navigate to="/console" replace />} />
       <Route path="/en" element={<LocalizedPublicPage locale="en"><LandingPage /></LocalizedPublicPage>} />
       <Route path="/zh" element={<LocalizedPublicPage locale="zh"><LandingPage /></LocalizedPublicPage>} />
       <Route path="/services" element={<ServicesPage />} />
@@ -121,8 +119,8 @@ function AppRoutes() {
       <Route path="/hosted" element={<HostedWaitlistPage />} />
       <Route path="/en/hosted" element={<LocalizedPublicPage locale="en"><HostedWaitlistPage /></LocalizedPublicPage>} />
       <Route path="/zh/hosted" element={<LocalizedPublicPage locale="zh"><HostedWaitlistPage /></LocalizedPublicPage>} />
-      <Route path="/signup" element={<SignupPage />} />
-      <Route path="/login" element={<LoginPage />} />
+      <Route path="/signup" element={<Navigate to="/console" replace />} />
+      <Route path="/login" element={<Navigate to="/console" replace />} />
       <Route path="/verify-email" element={<VerifyEmailPage />} />
       <Route path="/open-source" element={<PublicServicePage kind="open-source" />} />
       <Route path="/en/open-source" element={localizedService("en", "open-source")} />
@@ -150,6 +148,7 @@ function AppRoutes() {
                   <Route path="/admin" element={<RequireAuth adminOnly><AdminPage /></RequireAuth>} />
                   <Route path="/workspace" element={<LegacyWorkspaceRedirect />} />
                   <Route path="/approvals" element={<ApprovalsPage />} />
+                  <Route path="/website-ops" element={<WebsiteOpsPage />} />
                   <Route path="/projects/:id" element={<ProjectPage />} />
                   <Route path="/projects/:id/reports" element={<ReportsPage />} />
                   <Route path="/projects/:id/content" element={<ContentPage />} />

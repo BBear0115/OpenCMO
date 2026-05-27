@@ -15,6 +15,7 @@ export const en = {
   "nav.approvals": "Review & Publish",
   "nav.monitors": "Monitors",
   "nav.aiChat": "AI Chat",
+  "nav.websiteOps": "Website Ops",
   "nav.projects": "Projects",
 
   // Auth

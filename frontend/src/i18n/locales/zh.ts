@@ -17,6 +17,7 @@ export const zh: Partial<Record<TranslationKey, string>> = {
   "nav.approvals": "审批流",
   "nav.monitors": "监控",
   "nav.aiChat": "AI 对话",
+  "nav.websiteOps": "官网运营",
   "nav.projects": "项目",
 
   // Auth
