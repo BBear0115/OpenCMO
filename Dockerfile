@@ -9,6 +9,8 @@ RUN npm run build
 # Stage 2: Python runtime
 FROM python:3.11-slim
 WORKDIR /app
+ENV PIP_DEFAULT_TIMEOUT=300 \
+    PIP_RETRIES=10
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*

@@ -1901,7 +1901,9 @@ async def spa_catchall(request: Request, full_path: str = ""):
     response = HTMLResponse(rendered_html)
     # The shell references content-hashed assets that change every build, so it
     # must be revalidated to avoid serving a stale shell (blank page) post-deploy.
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     if _is_app_surface(full_path):
         response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet"
     if new_visitor_id:

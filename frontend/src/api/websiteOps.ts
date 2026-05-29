@@ -1,4 +1,5 @@
 import { apiJson } from "./client";
+import type { Locale } from "../i18n";
 
 export interface WebsiteOpsRun {
   id: number;
@@ -37,6 +38,19 @@ export interface WebsiteOpsMessage {
   created_at: string;
 }
 
+
+export interface WebsiteOpsGoal {
+  project_id: number;
+  background: string;
+  business_intro: string;
+  target_keywords: string[];
+  service_regions: string[];
+  core_pages: string[];
+  updated_source: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
 export interface WebsiteOpsStatus {
   ok: boolean;
   bridge: Record<string, unknown>;
@@ -45,6 +59,8 @@ export interface WebsiteOpsStatus {
   conversations: WebsiteOpsConversation[];
   posts: Record<string, unknown>;
   monitor: Record<string, unknown>;
+  schedule?: WebsiteOpsScheduleResponse;
+  goal?: WebsiteOpsGoal | null;
   autopilot: {
     enabled: boolean;
     target_site: string;
@@ -53,8 +69,74 @@ export interface WebsiteOpsStatus {
   };
 }
 
+export interface WebsiteOpsScheduleJob {
+  id: number;
+  project_id: number;
+  job_type: string;
+  locale: string;
+  cron_expr: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+}
+
+export interface WebsiteOpsScheduleResponse {
+  ok: boolean;
+  job: WebsiteOpsScheduleJob | null;
+  error?: string;
+}
+
+export interface WebsiteOpsDefaultProject {
+  ok: boolean;
+  project_id: number;
+  target_site: string;
+  project?: {
+    id: number;
+    brand_name: string;
+    url: string;
+  };
+  error?: string;
+}
+
+export async function getWebsiteOpsDefaultProject() {
+  return apiJson<WebsiteOpsDefaultProject>("/website-ops/default-project");
+}
+
 export async function getWebsiteOpsStatus(projectId: number) {
   return apiJson<WebsiteOpsStatus>(`/projects/${projectId}/website-ops/status`);
+}
+
+
+export async function getWebsiteOpsGoal(projectId: number) {
+  return apiJson<{ ok: boolean; goal: WebsiteOpsGoal; error?: string }>("/projects/" + projectId + "/website-ops/goal");
+}
+
+export async function updateWebsiteOpsGoal(projectId: number, goal: Partial<WebsiteOpsGoal>) {
+  return apiJson<{ ok: boolean; goal: WebsiteOpsGoal; error?: string }>(
+    "/projects/" + projectId + "/website-ops/goal",
+    { method: "PUT", body: JSON.stringify(goal) },
+  );
+}
+
+export async function draftWebsiteOpsGoal(projectId: number, brief: string, locale: Locale = "zh") {
+  return apiJson<{ ok: boolean; goal: WebsiteOpsGoal; hermes?: unknown; error?: string }>(
+    "/projects/" + projectId + "/website-ops/goal/draft",
+    { method: "POST", body: JSON.stringify({ brief, locale }) },
+  );
+}
+
+export async function getWebsiteOpsSchedule(projectId: number) {
+  return apiJson<WebsiteOpsScheduleResponse>(`/projects/${projectId}/website-ops/schedule`);
+}
+
+export async function updateWebsiteOpsSchedule(projectId: number, cronExpr: string, enabled: boolean, locale: Locale = "zh") {
+  return apiJson<WebsiteOpsScheduleResponse>(
+    `/projects/${projectId}/website-ops/schedule`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ cron_expr: cronExpr, enabled, locale }),
+    },
+  );
 }
 
 export async function listWebsiteOpsRuns(projectId: number) {
@@ -86,22 +168,23 @@ export async function runWebsiteOpsAction(
   );
 }
 
-export async function runWebsiteOpsAutopilot(projectId: number) {
+export async function runWebsiteOpsAutopilot(projectId: number, locale: Locale = "zh") {
   return apiJson<{
     ok: boolean;
     conversation?: WebsiteOpsConversation;
     messages?: WebsiteOpsMessage[];
     publish?: unknown;
+    payload?: unknown;
     monitor?: unknown;
     hermes?: unknown;
     error?: string;
   }>(
     `/projects/${projectId}/website-ops/autopilot/run`,
-    { method: "POST", body: JSON.stringify({}) },
+    { method: "POST", body: JSON.stringify({ locale }) },
   );
 }
 
-export async function sendWebsiteOpsChat(projectId: number, message: string) {
+export async function sendWebsiteOpsChat(projectId: number, message: string, locale: Locale = "zh") {
   return apiJson<{
     ok: boolean;
     conversation?: WebsiteOpsConversation;
@@ -110,7 +193,7 @@ export async function sendWebsiteOpsChat(projectId: number, message: string) {
     error?: string;
   }>(
     `/projects/${projectId}/website-ops/chat`,
-    { method: "POST", body: JSON.stringify({ message }) },
+    { method: "POST", body: JSON.stringify({ message, locale }) },
   );
 }
 

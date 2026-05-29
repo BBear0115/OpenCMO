@@ -23,6 +23,60 @@ async def api_v1_website_ops_status(project_id: int, request: Request):
     return JSONResponse(await website_ops_service.status(project_id))
 
 
+@router.get("/projects/{project_id}/website-ops/goal")
+async def api_v1_website_ops_goal(project_id: int, request: Request):
+    if not await _project_visible(project_id, request):
+        return JSONResponse({"error": "Project not found"}, status_code=404)
+    return JSONResponse(await website_ops_service.get_goal(project_id))
+
+
+@router.put("/projects/{project_id}/website-ops/goal")
+async def api_v1_update_website_ops_goal(project_id: int, request: Request):
+    if not await _project_visible(project_id, request):
+        return JSONResponse({"error": "Project not found"}, status_code=404)
+    body = await request.json()
+    result = await website_ops_service.upsert_goal(project_id, body if isinstance(body, dict) else {})
+    return JSONResponse(result, status_code=200 if result.get("ok") else 400)
+
+
+
+@router.post("/projects/{project_id}/website-ops/goal/draft")
+async def api_v1_draft_website_ops_goal(project_id: int, request: Request):
+    if not await _project_visible(project_id, request):
+        return JSONResponse({"error": "Project not found"}, status_code=404)
+    body = await request.json()
+    brief = str(body.get("brief") or "").strip() if isinstance(body, dict) else ""
+    locale = str(body.get("locale") or "zh").strip().lower() if isinstance(body, dict) else "zh"
+    result = await website_ops_service.draft_goal(project_id, brief, locale=locale)
+    return JSONResponse(result, status_code=200 if result.get("ok") else 400)
+
+@router.get("/projects/{project_id}/website-ops/schedule")
+async def api_v1_website_ops_schedule(project_id: int, request: Request):
+    if not await _project_visible(project_id, request):
+        return JSONResponse({"error": "Project not found"}, status_code=404)
+    return JSONResponse(await website_ops_service.get_schedule(project_id))
+
+
+@router.put("/projects/{project_id}/website-ops/schedule")
+async def api_v1_update_website_ops_schedule(project_id: int, request: Request):
+    if not await _project_visible(project_id, request):
+        return JSONResponse({"error": "Project not found"}, status_code=404)
+    body = await request.json()
+    cron_expr = str(body.get("cron_expr") or "0 1 * * *").strip()
+    raw_enabled = body.get("enabled", True)
+    enabled = str(raw_enabled).strip().lower() not in {"0", "false", "no", "off"}
+    locale = str(body.get("locale") or "zh").strip().lower()
+    result = await website_ops_service.upsert_schedule(project_id, cron_expr=cron_expr, enabled=enabled, locale=locale)
+    return JSONResponse(result, status_code=200 if result.get("ok") else 400)
+
+
+@router.get("/website-ops/default-project")
+async def api_v1_website_ops_default_project(request: Request):
+    account_id = await get_request_account_id(request)
+    result = await website_ops_service.default_project(account_id=account_id)
+    return JSONResponse(result, status_code=200 if result.get("ok") else 404)
+
+
 @router.get("/projects/{project_id}/website-ops/posts")
 async def api_v1_website_ops_posts(project_id: int, request: Request):
     if not await _project_visible(project_id, request):
@@ -81,7 +135,9 @@ async def api_v1_website_ops_action(project_id: int, request: Request):
 async def api_v1_website_ops_autopilot(project_id: int, request: Request):
     if not await _project_visible(project_id, request):
         return JSONResponse({"error": "Project not found"}, status_code=404)
-    result = await website_ops_service.autopilot_run(project_id)
+    body = await request.json()
+    locale = str(body.get("locale") or "zh").strip().lower()
+    result = await website_ops_service.autopilot_run(project_id, locale=locale)
     return JSONResponse(result, status_code=200 if result.get("ok") else 400)
 
 
@@ -91,9 +147,10 @@ async def api_v1_website_ops_chat(project_id: int, request: Request):
         return JSONResponse({"error": "Project not found"}, status_code=404)
     body = await request.json()
     message = str(body.get("message") or "").strip()
+    locale = str(body.get("locale") or "zh").strip().lower()
     if not message:
         return JSONResponse({"error": "message is required"}, status_code=400)
-    result = await website_ops_service.create_operator_message(project_id, message)
+    result = await website_ops_service.create_operator_message(project_id, message, locale=locale)
     return JSONResponse(result, status_code=200 if result.get("ok") else 400)
 
 

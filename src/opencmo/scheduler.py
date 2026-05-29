@@ -80,6 +80,25 @@ async def run_scheduled_scan(
         logger.error("Project %d not found, skipping scan", project_id)
         return
 
+    if job_type == "website_ops":
+        try:
+            from opencmo.services import website_ops_service
+
+            result = await website_ops_service.autopilot_run(project_id)
+            if result.get("ok"):
+                logger.info("Website Ops autopilot published for project %d", project_id)
+            else:
+                logger.error("Website Ops autopilot failed for project %d: %s", project_id, result.get("error") or result)
+        except Exception:
+            logger.exception("Website Ops autopilot failed for project %d", project_id)
+        finally:
+            if job_id is not None:
+                try:
+                    await storage.update_job_last_run(job_id)
+                except Exception:
+                    pass
+        return
+
     brand = project["brand_name"]
     url = project["url"]
     category = project["category"]

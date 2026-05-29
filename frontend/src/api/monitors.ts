@@ -7,6 +7,7 @@ export function listMonitors(): Promise<Monitor[]> {
 
 export function createMonitor(data: {
   url: string;
+  brand?: string;
   locale?: string;
   cron_expr?: string;
 }): Promise<{ project_id: number; monitor_id: number; keywords_added: string[]; task_id?: string }> {

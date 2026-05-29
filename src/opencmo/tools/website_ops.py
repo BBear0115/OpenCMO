@@ -118,7 +118,7 @@ Current monitoring summary:
 {monitor_text}
 
 Return only compact JSON with keys: title, slug, summary, tags, body, operator_note.
-Write the post in Chinese if the goal is Chinese. The body must be complete Markdown and should mention that this is an OpenCMO/Hermes website operations collaboration smoke test.
+Write the post in Chinese if the goal is Chinese. The body must be complete Markdown and should mention that this is an OpenCMO/Hermes website operations collaboration smoke test when the goal is a test.
 """.strip()
     else:
         prompt = f"""
@@ -156,7 +156,18 @@ Give a concise operations answer with recommended next actions. Do not claim tha
     if publish:
         parsed = _json_from_text(hermes_text)
         payload = _publish_payload(parsed, goal, monitor_text)
-        publish_result = await website_ops_service.execute_passthrough("publish_post", payload, timeout=240)
+        default_project = await website_ops_service.default_project()
+        project_id = int(default_project.get("project_id") or 0)
+        if project_id <= 0:
+            response.update({"publish_ok": False, "publish_error": default_project.get("error") or "No Website Ops project"})
+            response["ok"] = False
+            return json.dumps(response, ensure_ascii=False, indent=2)
+        publish_result = await website_ops_service.execute_action(
+            project_id,
+            "publish_post",
+            payload,
+            source="cmo_agent",
+        )
         response.update(
             {
                 "publish_ok": bool(publish_result.get("ok")) if isinstance(publish_result, dict) else False,

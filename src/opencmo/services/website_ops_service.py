@@ -13,6 +13,132 @@ from typing import Any
 from opencmo import storage
 from opencmo.storage import website_ops as website_ops_storage
 
+
+DEFAULT_WEBSITE_OPS_GOAL_BACKGROUND = "OpenCMO Website Ops turns a customer website into a GEO growth asset: hosted, monitored, updated, attributable, and optimized through content, crawler signals, AI references, website visits, and WeCom leads."
+
+
+def _split_lines_or_commas(value: object) -> list[str]:
+    if isinstance(value, list):
+        raw_items = value
+    else:
+        raw_items = re.split(r"[,，\n]+", str(value or ""))
+    return [str(item).strip() for item in raw_items if str(item).strip()]
+
+
+def _default_goal(project: dict) -> dict:
+    target_site = os.environ.get("OPENCMO_WEBSITE_OPS_SITE", project.get("url") or "")
+    base = target_site.rstrip("/")
+    return {
+        "project_id": int(project["id"]),
+        "background": DEFAULT_WEBSITE_OPS_GOAL_BACKGROUND,
+        "business_intro": project.get("category") or "",
+        "target_keywords": ["GEO", "SEO", "OpenCMO", "官网运营", "AI 引用监控"],
+        "service_regions": ["中国", "海外"],
+        "core_pages": [item for item in [base, f"{base}/llms.txt" if base else "", f"{base}/faq" if base else "", f"{base}/cases" if base else ""] if item],
+        "updated_source": "default",
+        "created_at": None,
+        "updated_at": None,
+    }
+
+
+async def get_goal(project_id: int) -> dict:
+    project = await storage.get_project(project_id)
+    if not project:
+        return {"ok": False, "error": "Project not found."}
+    goal = await website_ops_storage.get_website_ops_goal(project_id)
+    return {"ok": True, "goal": goal or _default_goal(project)}
+
+
+async def upsert_goal(project_id: int, payload: dict) -> dict:
+    project = await storage.get_project(project_id)
+    if not project:
+        return {"ok": False, "error": "Project not found."}
+    default_goal = _default_goal(project)
+    background = str(payload.get("background") or default_goal["background"]).strip()
+    if not background:
+        return {"ok": False, "error": "background is required."}
+    goal = await website_ops_storage.upsert_website_ops_goal(
+        project_id,
+        background=background,
+        business_intro=str(payload.get("business_intro") or "").strip(),
+        target_keywords=_split_lines_or_commas(payload.get("target_keywords")),
+        service_regions=_split_lines_or_commas(payload.get("service_regions")),
+        core_pages=_split_lines_or_commas(payload.get("core_pages")),
+        updated_source=str(payload.get("updated_source") or "manual").strip() or "manual",
+    )
+    return {"ok": True, "goal": goal}
+
+
+
+async def draft_goal(project_id: int, brief: str, locale: str = "zh") -> dict:
+    project = await storage.get_project(project_id)
+    if not project:
+        return {"ok": False, "error": "Project not found."}
+    brief = str(brief or "").strip()
+    if not brief:
+        return {"ok": False, "error": "brief is required."}
+    current = (await get_goal(project_id)).get("goal")
+    target_site = os.environ.get("OPENCMO_WEBSITE_OPS_SITE", project.get("url") or "")
+    prompt = f"""
+You are OpenCMO Website Ops. Expand the operator brief into a complete website operations requirement background.
+
+Project: {project.get('brand_name') or project.get('url')}
+Target site: {target_site}
+Existing goal context:
+{_format_goal_for_prompt(current)}
+
+Operator brief:
+{brief}
+
+Return compact JSON only with these keys:
+- background: complete Chinese requirement background, including context, core goal, scope, attribution loop, business value, acceptance criteria, and one-sentence summary.
+- business_intro: one concise sentence.
+- target_keywords: 5-10 keyword strings.
+- service_regions: 1-5 region strings.
+- core_pages: 3-8 page or content-type strings.
+Do not include markdown fences.
+""".strip()
+    if not str(locale or "").lower().startswith("zh"):
+        prompt += "\nWrite the background in English."
+    hermes = await execute_passthrough("hermes_oneshot", {"prompt": prompt, "timeout": 160}, timeout=190)
+    text = _text_from_bridge(hermes)
+    parsed = _json_from_text(text)
+    if not parsed:
+        parsed = {
+            "background": brief,
+            "business_intro": str(project.get("category") or ""),
+            "target_keywords": _split_lines_or_commas(brief)[:8],
+            "service_regions": current.get("service_regions") if isinstance(current, dict) else [],
+            "core_pages": current.get("core_pages") if isinstance(current, dict) else [],
+        }
+    goal = {
+        "project_id": project_id,
+        "background": str(parsed.get("background") or brief).strip(),
+        "business_intro": str(parsed.get("business_intro") or "").strip(),
+        "target_keywords": _split_lines_or_commas(parsed.get("target_keywords")),
+        "service_regions": _split_lines_or_commas(parsed.get("service_regions")),
+        "core_pages": _split_lines_or_commas(parsed.get("core_pages")),
+        "updated_source": "ai_draft",
+        "created_at": None,
+        "updated_at": None,
+    }
+    return {"ok": True, "goal": goal, "hermes": hermes if isinstance(hermes, dict) else {}}
+
+def _format_goal_for_prompt(goal: dict | None) -> str:
+    if not goal:
+        return ""
+    lines = [
+        "Website Ops goal/background:",
+        str(goal.get("background") or "").strip(),
+        "",
+        f"Business intro: {goal.get('business_intro') or '-'}",
+        f"Target keywords: {', '.join(goal.get('target_keywords') or []) or '-'}",
+        f"Service regions: {', '.join(goal.get('service_regions') or []) or '-'}",
+        f"Core pages: {', '.join(goal.get('core_pages') or []) or '-'}",
+    ]
+    return "\n".join(lines).strip()
+
+
 ALLOWED_ACTIONS = {
     "health_check",
     "list_posts",
@@ -202,14 +328,16 @@ async def rollback_run(project_id: int, run_id: int) -> dict:
 
 
 async def status(project_id: int) -> dict:
-    bridge, hermes, runs, conversations = await asyncio.gather(
+    bridge, hermes, runs, conversations, goal_result = await asyncio.gather(
         bridge_health(),
         hermes_health(),
         website_ops_storage.list_website_ops_runs(project_id, limit=10),
         website_ops_storage.list_website_ops_conversations(project_id, limit=5),
+        get_goal(project_id),
     )
     posts = await execute_passthrough("list_posts", {}, timeout=60)
     monitor = await execute_passthrough("monitor_summary", {}, timeout=60)
+    schedule = await get_schedule(project_id)
     return {
         "ok": bool(bridge.get("ok")),
         "bridge": bridge,
@@ -218,6 +346,8 @@ async def status(project_id: int) -> dict:
         "conversations": conversations,
         "posts": posts,
         "monitor": monitor,
+        "schedule": schedule,
+        "goal": goal_result.get("goal") if isinstance(goal_result, dict) else None,
         "autopilot": {
             "enabled": True,
             "target_site": os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com"),
@@ -234,14 +364,17 @@ async def execute_passthrough(action: str, payload: dict, timeout: int = 240) ->
     return await asyncio.to_thread(_request_bridge, action, payload, request_id, timeout)
 
 
-def _build_autopilot_prompt(project: dict, monitor_text: str, posts_text: str) -> str:
+def _build_autopilot_prompt(project: dict, monitor_text: str, posts_text: str, goal: dict | None = None) -> str:
     today = date.today().isoformat()
+    target_site = os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com")
     return f"""
-You are Hermes collaborating with OpenCMO Website Ops for fully automatic website operations.
+You are Hermes collaborating with OpenCMO Website Ops for fully automatic official website operations.
 
-Target site: zhangxiaojiang.com
+Target site: {target_site}
 OpenCMO project: {project.get("brand_name") or project.get("url")}
 Date: {today}
+
+{_format_goal_for_prompt(goal)}
 
 Monitoring report:
 {monitor_text}
@@ -278,7 +411,7 @@ def _payload_from_hermes(text: str, monitor_text: str) -> tuple[dict, str]:
     parsed = _json_from_text(text)
     if not parsed:
         payload = _fallback_post_payload(monitor_text)
-        return payload, "Hermes did not return JSON; published fallback monitor report."
+        return payload, "Hermes did not return JSON; publishing fallback monitor report."
 
     today = date.today().isoformat()
     title = str(parsed.get("title") or f"官网运营周报 {today}").strip()
@@ -299,7 +432,97 @@ def _payload_from_hermes(text: str, monitor_text: str) -> tuple[dict, str]:
     return payload, str(parsed.get("operator_note") or "Hermes generated a publish-ready operations update.").strip()
 
 
-async def autopilot_run(project_id: int) -> dict:
+async def default_project(account_id: int | None = None) -> dict:
+    configured_project_id = os.environ.get("OPENCMO_WEBSITE_OPS_PROJECT_ID", "").strip()
+    if configured_project_id:
+        try:
+            project_id = int(configured_project_id)
+        except ValueError:
+            return {"ok": False, "error": "OPENCMO_WEBSITE_OPS_PROJECT_ID must be an integer."}
+        project = await storage.get_project(project_id, account_id=account_id)
+        if project:
+            return {
+                "ok": True,
+                "project_id": project_id,
+                "target_site": os.environ.get("OPENCMO_WEBSITE_OPS_SITE", project.get("url") or ""),
+                "project": project,
+            }
+        return {"ok": False, "error": "Configured Website Ops project is not visible."}
+
+    target_site = os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com").lower()
+    normalized_target = target_site.removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
+    projects = await storage.list_projects(account_id=account_id)
+    for project in projects:
+        url = str(project.get("url") or "").lower()
+        normalized_url = url.removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
+        if normalized_target and normalized_target in normalized_url:
+            return {
+                "ok": True,
+                "project_id": int(project["id"]),
+                "target_site": target_site,
+                "project": project,
+            }
+
+    if projects:
+        project = projects[0]
+        return {
+            "ok": True,
+            "project_id": int(project["id"]),
+            "target_site": target_site,
+            "project": project,
+        }
+    return {"ok": False, "error": "No visible projects found for Website Ops."}
+
+
+async def get_schedule(project_id: int) -> dict:
+    jobs = await storage.list_scheduled_jobs()
+    for job in jobs:
+        if int(job["project_id"]) == int(project_id) and job.get("job_type") == "website_ops":
+            return {"ok": True, "job": job}
+    return {"ok": True, "job": None}
+
+
+def _normalize_website_ops_locale(locale: str | None) -> str:
+    return "zh" if str(locale or "").lower().startswith("zh") else "en"
+
+
+async def upsert_schedule(project_id: int, cron_expr: str = "0 1 * * *", enabled: bool = True, locale: str = "zh") -> dict:
+    locale = _normalize_website_ops_locale(locale)
+    project = await storage.get_project(project_id)
+    if not project:
+        return {"ok": False, "error": "Project not found."}
+
+    jobs = await storage.list_scheduled_jobs()
+    job = next(
+        (
+            item
+            for item in jobs
+            if int(item["project_id"]) == int(project_id) and item.get("job_type") == "website_ops"
+        ),
+        None,
+    )
+    if job:
+        ok = await storage.update_scheduled_job(int(job["id"]), cron_expr=cron_expr, enabled=enabled, locale=locale)
+        if not ok:
+            return {"ok": False, "error": "Failed to update Website Ops schedule."}
+        job = await storage.get_scheduled_job(int(job["id"]))
+    else:
+        job_id = await storage.add_scheduled_job(project_id, "website_ops", locale=locale, cron_expr=cron_expr)
+        await storage.update_scheduled_job(job_id, enabled=enabled)
+        job = await storage.get_scheduled_job(job_id)
+
+    try:
+        from opencmo import scheduler
+
+        if job:
+            scheduler.sync_job_record(job)
+    except Exception:
+        pass
+    return {"ok": True, "job": job}
+
+
+async def autopilot_run(project_id: int, locale: str = "zh") -> dict:
+    locale = _normalize_website_ops_locale(locale)
     project = await storage.get_project(project_id)
     if not project:
         return {"ok": False, "error": "Project not found."}
@@ -307,7 +530,7 @@ async def autopilot_run(project_id: int) -> dict:
     conversation = await website_ops_storage.create_website_ops_conversation(
         project_id,
         f"Website autopilot {date.today().isoformat()}",
-        "Monitor to publish automation",
+        "官网监控到发布自动化" if locale == "zh" else "Monitor to publish automation",
     )
     conversation_id = int(conversation["id"])
     await website_ops_storage.add_website_ops_message(
@@ -315,7 +538,7 @@ async def autopilot_run(project_id: int) -> dict:
         project_id,
         role="system",
         agent="OpenCMO",
-        content="Starting full-auto website operations loop: monitor, ask Hermes, publish, verify.",
+        content=("启动全自动官网运营流程：监控、询问 Hermes、发布并验证。" if locale == "zh" else "Starting full-auto website operations loop: monitor, ask Hermes, publish, verify."),
     )
 
     monitor = await execute_passthrough("monitor_report", {}, timeout=180)
@@ -334,7 +557,12 @@ async def autopilot_run(project_id: int) -> dict:
 
     posts = await execute_passthrough("list_posts", {}, timeout=60)
     posts_text = _text_from_bridge(posts)
-    prompt = _build_autopilot_prompt(project, monitor_text, posts_text)
+    goal_result = await get_goal(project_id)
+    prompt = _build_autopilot_prompt(project, monitor_text, posts_text, goal_result.get("goal") if isinstance(goal_result, dict) else None)
+    if locale == "zh":
+        prompt += "\n\n请用中文回复，并输出适合中文官网运营的标题、摘要和正文。"
+    else:
+        prompt += "\n\nReply in English, with title, summary, and body suitable for English website operations."
     await website_ops_storage.add_website_ops_message(
         conversation_id,
         project_id,
@@ -361,7 +589,7 @@ async def autopilot_run(project_id: int) -> dict:
         project_id,
         role="assistant",
         agent="Website Agent",
-        content=f"{operator_note}\n\nPrepared publish payload: {payload['title']} ({payload['slug']})",
+        content=(f"{operator_note}\n\n已准备发布内容：{payload['title']} ({payload['slug']})" if locale == "zh" else f"{operator_note}\n\nPrepared publish payload: {payload['title']} ({payload['slug']})"),
         metadata={"payload": payload},
     )
 
@@ -373,12 +601,12 @@ async def autopilot_run(project_id: int) -> dict:
         role="tool",
         agent="Executor",
         run_id=run_id,
-        content="Publish completed and verification checks were recorded." if publish.get("ok") else "Publish failed.",
+        content=(("发布已完成并记录验证结果。" if locale == "zh" else "Publish completed and verification checks were recorded.") if publish.get("ok") else ("发布失败。" if locale == "zh" else "Publish failed.")),
         metadata={"publish": publish},
     )
 
     final_status = "completed" if publish.get("ok") else "failed"
-    summary = f"Published {payload['slug']}" if publish.get("ok") else "Publish failed"
+    summary = (f"已发布 {payload['slug']}" if locale == "zh" else f"Published {payload['slug']}") if publish.get("ok") else ("发布失败" if locale == "zh" else "Publish failed")
     await website_ops_storage.update_website_ops_conversation(conversation_id, status=final_status, summary=summary)
     updated_conversation = await website_ops_storage.get_website_ops_conversation(conversation_id)
     messages = await website_ops_storage.list_website_ops_messages(conversation_id)
@@ -389,17 +617,19 @@ async def autopilot_run(project_id: int) -> dict:
         "monitor": monitor,
         "hermes": hermes,
         "publish": publish,
+        "payload": payload,
     }
 
 
-async def create_operator_message(project_id: int, message: str) -> dict:
+async def create_operator_message(project_id: int, message: str, locale: str = "zh") -> dict:
+    locale = _normalize_website_ops_locale(locale)
     project = await storage.get_project(project_id)
     if not project:
         return {"ok": False, "error": "Project not found."}
     conversation = await website_ops_storage.create_website_ops_conversation(
         project_id,
         f"Operator request {date.today().isoformat()}",
-        "Manual Website Ops conversation",
+        "人工官网运营对话" if locale == "zh" else "Manual Website Ops conversation",
     )
     conversation_id = int(conversation["id"])
     await website_ops_storage.add_website_ops_message(
@@ -410,11 +640,21 @@ async def create_operator_message(project_id: int, message: str) -> dict:
         content=message,
     )
     prompt = f"""
-You are Hermes working with OpenCMO Website Ops for zhangxiaojiang.com.
+You are Hermes working with OpenCMO Website Ops for {os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com")}.
+{_format_goal_for_prompt((await get_goal(project_id)).get("goal"))}
+
+{_format_goal_for_prompt((await get_goal(project_id)).get("goal"))}
+
 The operator asks:
 {message}
 
-Respond with a concise operational answer. If an action should be run, name the website-cli action and payload in JSON.
+Respond in Chinese. Give a concise operational answer. If an action should be run, name the website-cli action and payload in JSON.
+""".strip() if locale == "zh" else f"""
+You are Hermes working with OpenCMO Website Ops for {os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com")}.
+The operator asks:
+{message}
+
+Respond in English. Give a concise operational answer. If an action should be run, name the website-cli action and payload in JSON.
 """.strip()
     hermes = await execute_passthrough("hermes_oneshot", {"prompt": prompt, "timeout": 120}, timeout=150)
     hermes_text = _text_from_bridge(hermes)
@@ -429,7 +669,7 @@ Respond with a concise operational answer. If an action should be run, name the 
     await website_ops_storage.update_website_ops_conversation(
         conversation_id,
         status="completed" if hermes.get("ok") else "failed",
-        summary="Operator request answered" if hermes.get("ok") else "Hermes request failed",
+        summary=("已回复运营请求" if locale == "zh" else "Operator request answered") if hermes.get("ok") else ("Hermes 请求失败" if locale == "zh" else "Hermes request failed"),
     )
     return {
         "ok": bool(hermes.get("ok")),

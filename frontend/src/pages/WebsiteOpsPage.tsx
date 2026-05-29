@@ -3,41 +3,62 @@ import {
   Activity,
   Bot,
   CheckCircle2,
-  FileText,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  ExternalLink,
+  Globe2,
+  Link as LinkIcon,
   MessageSquare,
-  Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
+  X,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { type ChangeEvent, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import { createMonitor } from "../api/monitors";
+import { getProject, listProjects } from "../api/projects";
 import {
+  draftWebsiteOpsGoal,
+  getWebsiteOpsDefaultProject,
   getWebsiteOpsStatus,
   listWebsiteOpsConversations,
   listWebsiteOpsMessages,
   listWebsiteOpsRuns,
   rollbackWebsiteOpsRun,
   runWebsiteOpsAction,
-  runWebsiteOpsAutopilot,
   sendWebsiteOpsChat,
+  updateWebsiteOpsGoal,
+  updateWebsiteOpsSchedule,
   type WebsiteOpsConversation,
   type WebsiteOpsMessage,
   type WebsiteOpsRun,
 } from "../api/websiteOps";
 import { ProjectTabs } from "../components/project/ProjectTabs";
-import { useProject } from "../hooks/useProject";
+import { useI18n } from "../i18n";
+import type { Project } from "../types";
 
-function asText(value: unknown) {
+function asText(value: unknown): string {
   if (value == null || value === "") return "-";
   if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return value.map(asText).filter((item) => item !== "-").join("\n");
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["raw", "summary", "message", "stdout", "text", "error"]) {
+      if (typeof record[key] === "string" && record[key]) return record[key];
+    }
+    return Object.entries(record)
+      .filter(([, item]) => item != null && item !== "")
+      .map(([key, item]) => `${key}: ${asText(item)}`)
+      .join("\n") || "-";
   }
+  return String(value);
 }
 
 function bridgeStdout(payload: Record<string, unknown> | undefined) {
@@ -57,6 +78,269 @@ function statusTone(status?: string) {
   if (status === "failed" || status === "offline") return "bg-rose-50 text-rose-700 ring-rose-200";
   if (status === "rolled_back" || status === "running") return "bg-amber-50 text-amber-700 ring-amber-200";
   return "bg-slate-50 text-slate-600 ring-slate-200";
+}
+
+function normalizeWebsiteUrl(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  return trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+}
+
+function deriveBrandFromUrl(value: string) {
+  try {
+    const host = new URL(normalizeWebsiteUrl(value)).hostname.replace(/^www\./, "");
+    const label = host.split(".")[0] || host;
+    return label ? label.charAt(0).toUpperCase() + label.slice(1) : "";
+  } catch {
+    return "";
+  }
+}
+
+function postUrl(post: Record<string, unknown>) {
+  return asText(post.url ?? post.href ?? post.permalink ?? post.link);
+}
+
+function cronToBeijingTime(cronExpr?: string | null) {
+  const [minute, hour] = (cronExpr ?? "").split(" ");
+  const utcHour = Number(hour);
+  const minuteNumber = Number(minute);
+  if (!Number.isFinite(utcHour) || !Number.isFinite(minuteNumber)) return "09:00";
+  const beijingHour = (utcHour + 8) % 24;
+  return `${String(beijingHour).padStart(2, "0")}:${String(minuteNumber).padStart(2, "0")}`;
+}
+
+function beijingTimeToUtcCron(value: string) {
+  const [hour = "9", minute = "0"] = value.split(":");
+  const beijingHour = Number(hour);
+  const minuteNumber = Number(minute);
+  if (!Number.isFinite(beijingHour) || !Number.isFinite(minuteNumber)) return "0 1 * * *";
+  const utcHour = (beijingHour + 16) % 24;
+  return `${Math.max(0, Math.min(59, minuteNumber))} ${utcHour} * * *`;
+}
+
+const websiteOpsCopy = {
+  en: {
+    loading: "Loading Website Ops project...",
+    noProject: "No Website Ops project is configured.",
+    title: "Website Ops",
+    subtitle: "Hermes and the Website Agent coordinate website monitoring, publishing, verification, and rollback.",
+    currentSite: "Current site",
+    chooseSite: "Choose a site",
+    addWebsite: "Add Website",
+    addWebsiteTitle: "Add website",
+    addWebsiteBody: "Create a monitored website and open its Website Ops workspace.",
+    websiteUrl: "Website URL",
+    websiteUrlPlaceholder: "https://example.com",
+    brandName: "Brand name",
+    brandNamePlaceholder: "Optional, inferred from domain",
+    cancel: "Cancel",
+    creating: "Creating...",
+    createWebsite: "Create website",
+    createError: "Could not create website.",
+    scan: "Scan",
+    fullAuto: "full auto",
+    latestPublish: "Latest publish",
+    noCompletedPublish: "No completed publish",
+    agentConversation: "Agent conversation",
+    conversationHint: "Set automation details or send an operator note to start a conversation.",
+    noConversations: "No conversations",
+    noMessages: "No agent messages yet.",
+    chatPlaceholder: "Ask Hermes to inspect, plan, or operate the site",
+    send: "Send",
+    websiteLinks: "Website links",
+    linkCount: "{{count}} links",
+    collapse: "Collapse",
+    expandAll: "Show all",
+    open: "Open",
+    copy: "Copy",
+    copied: "Copied",
+    noLinks: "No website links returned by website-cli.",
+    dailyAutomation: "Daily automation",
+    automationSettings: "Automation settings",
+    publishTime: "Publish time",
+    contentDirection: "Content direction",
+    contentDirectionPlaceholder: "Describe the topic, audience, tone, constraints, or paste a brief.",
+    goalSettings: "Requirement background",
+    goalHint: "Defines what Website Ops should optimize for across hosting, GEO, SEO, crawler monitoring, attribution, and WeCom leads.",
+    businessIntro: "Business intro",
+    targetKeywords: "Target keywords",
+    serviceRegions: "Service regions",
+    corePages: "Core pages",
+    aiDraftGoal: "AI draft",
+    aiDraftGoalTitle: "Draft requirement background",
+    aiDraftGoalHint: "Write a few plain sentences. Hermes will expand them into a structured requirement background.",
+    aiDraftGoalPlaceholder: "Example: Build customer website hosting, automatic GEO content updates, crawler monitoring, and WeCom lead attribution.",
+    generateGoal: "Generate draft",
+    applyingDraft: "Generating...",
+    saveGoal: "Save background",
+    goalSaved: "Background saved",
+    uploadBrief: "Upload brief",
+    fileLoaded: "File loaded",
+    saveAutomation: "Save automation",
+    savingAutomation: "Saving...",
+    automationSaved: "Automation updated",
+    automationHint: "Scheduled Website Ops will monitor, plan, publish, verify, and keep rollback coverage automatically.",
+    status: "Status",
+    enabled: "enabled",
+    notEnabled: "not enabled",
+    cron: "Cron",
+    lastRun: "Last run",
+    monitorSummary: "Monitor summary",
+    lastResponseTime: "Last response time",
+    runs: "Runs",
+    noRuns: "No runs yet.",
+    rollback: "Rollback",
+    noBackup: "No backup",
+    analyticsTitle: "Monitoring & Ops overview",
+    analyticsSubtitle: "Signals from the website bridge, runs, schedule, monitor summary, and publishing history.",
+    healthOverview: "Health overview",
+    runOutcome: "Run outcomes",
+    responseTime: "Response time",
+    contentOps: "Content operations",
+    opsPipeline: "Operating pipeline",
+    strategyBoard: "Strategy board",
+    monitorData: "Monitor data",
+    referrers: "Refs",
+    genuineClicks: "Genuine clicks",
+    suspiciousFiltered: "Suspicious filtered",
+    latestSignal: "Latest signal",
+    publishSuccessRate: "Publish success",
+    publishedContent: "Published content",
+    linkInventory: "Link inventory",
+    scheduleHealth: "Schedule",
+    contentCadence: "Content cadence",
+    monitoringRisk: "Monitoring risk",
+    contentGap: "Content gap",
+    rollbackSafety: "Rollback safety",
+    completed: "Completed",
+    failed: "Failed",
+    rolledBack: "Rolled back",
+    running: "Running",
+    pending: "Pending",
+    healthy: "Healthy",
+    attention: "Needs attention",
+    unavailable: "Unavailable",
+    monitorStage: "Monitor",
+    planStage: "Plan",
+    publishStage: "Publish",
+    verifyStage: "Verify",
+    rollbackStage: "Rollback",
+    noChartData: "No chart data yet.",
+  },
+  zh: {
+    loading: "正在加载官网运营项目...",
+    noProject: "未配置官网运营项目。",
+    title: "官网运营",
+    subtitle: "Hermes 与 Website Agent 协作处理官网监控、自动发文、验证和回滚。",
+    currentSite: "当前官网",
+    chooseSite: "选择官网",
+    addWebsite: "添加官网",
+    addWebsiteTitle: "添加官网",
+    addWebsiteBody: "创建一个被监控的官网，并打开它的官网运营工作区。",
+    websiteUrl: "官网 URL",
+    websiteUrlPlaceholder: "https://example.com",
+    brandName: "品牌名",
+    brandNamePlaceholder: "可选，默认从域名推断",
+    cancel: "取消",
+    creating: "创建中...",
+    createWebsite: "创建官网",
+    createError: "官网创建失败。",
+    scan: "扫描",
+    fullAuto: "全自动",
+    latestPublish: "最近发布",
+    noCompletedPublish: "暂无已完成发布",
+    agentConversation: "Agent 对话",
+    conversationHint: "设置自动化内容，或发送运营备注来开始对话。",
+    noConversations: "暂无对话",
+    noMessages: "暂无 Agent 消息。",
+    chatPlaceholder: "让 Hermes 检查、规划或操作官网",
+    send: "发送",
+    websiteLinks: "官网链接",
+    linkCount: "{{count}} 个链接",
+    collapse: "收起",
+    expandAll: "展开全部",
+    open: "打开",
+    copy: "复制",
+    copied: "已复制",
+    noLinks: "website-cli 未返回官网链接。",
+    dailyAutomation: "每日自动化",
+    automationSettings: "自动化设置",
+    publishTime: "发布时间",
+    contentDirection: "内容方向",
+    contentDirectionPlaceholder: "输入主题、受众、语气、限制，或粘贴大体方向。",
+    goalSettings: "需求背景",
+    goalHint: "定义官网运营要围绕托管、GEO、SEO、爬虫监控、归因和企微线索持续优化的目标。",
+    businessIntro: "业务介绍",
+    targetKeywords: "目标关键词",
+    serviceRegions: "服务区域",
+    corePages: "核心页面",
+    aiDraftGoal: "AI 编写",
+    aiDraftGoalTitle: "编写需求背景",
+    aiDraftGoalHint: "输入几句基本说明，Hermes 会扩写成结构化的需求背景。生成后你可以再编辑并保存。",
+    aiDraftGoalPlaceholder: "例如：我们要给客户托管官网，自动更新 GEO 内容，监控大模型爬虫，并打通企微线索归因。",
+    generateGoal: "生成草稿",
+    applyingDraft: "生成中...",
+    saveGoal: "保存需求背景",
+    goalSaved: "需求背景已保存",
+    uploadBrief: "上传内容文件",
+    fileLoaded: "文件已读取",
+    saveAutomation: "保存自动化",
+    savingAutomation: "保存中...",
+    automationSaved: "自动化已更新",
+    automationHint: "排程触发后会自动监控、规划、发布、验证并保留回滚。",
+    status: "状态",
+    enabled: "已启用",
+    notEnabled: "未启用",
+    cron: "Cron",
+    lastRun: "上次运行",
+    monitorSummary: "监控摘要",
+    lastResponseTime: "上次响应时间",
+    runs: "运行记录",
+    noRuns: "暂无运行记录。",
+    rollback: "回滚",
+    noBackup: "无备份",
+    analyticsTitle: "监控与运营总览",
+    analyticsSubtitle: "基于官网桥接、运行记录、排程、监控摘要和发布历史生成。",
+    healthOverview: "健康总览",
+    runOutcome: "运行结果",
+    responseTime: "响应耗时",
+    contentOps: "内容运营",
+    opsPipeline: "运营流程",
+    strategyBoard: "策略看板",
+    monitorData: "监控数据",
+    referrers: "来源数",
+    genuineClicks: "真实点击",
+    suspiciousFiltered: "已过滤可疑",
+    latestSignal: "最新信号",
+    publishSuccessRate: "发布成功率",
+    publishedContent: "已发布内容",
+    linkInventory: "链接库存",
+    scheduleHealth: "排程",
+    contentCadence: "内容节奏",
+    monitoringRisk: "监控风险",
+    contentGap: "内容缺口",
+    rollbackSafety: "回滚安全",
+    completed: "完成",
+    failed: "失败",
+    rolledBack: "已回滚",
+    running: "运行中",
+    pending: "待处理",
+    healthy: "健康",
+    attention: "需关注",
+    unavailable: "不可用",
+    monitorStage: "监控",
+    planStage: "方案",
+    publishStage: "发布",
+    verifyStage: "验证",
+    rollbackStage: "回滚",
+    noChartData: "暂无图表数据。",
+  },
+} as const;
+
+type WebsiteOpsCopy = Record<keyof typeof websiteOpsCopy.en, string>;
+
+function copyText(template: string, values: Record<string, string | number>) {
+  return Object.entries(values).reduce((text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)), template);
 }
 
 function MessageBubble({ message }: { message: WebsiteOpsMessage }) {
@@ -80,7 +364,7 @@ function MessageBubble({ message }: { message: WebsiteOpsMessage }) {
   );
 }
 
-function RunRow({ run, onRollback }: { run: WebsiteOpsRun; onRollback: (runId: number) => void }) {
+function RunRow({ run, onRollback, copy }: { run: WebsiteOpsRun; onRollback: (runId: number) => void; copy: WebsiteOpsCopy }) {
   return (
     <div className="grid gap-3 border-t border-slate-100 py-3 md:grid-cols-[160px_110px_1fr_96px] md:items-center">
       <div>
@@ -94,83 +378,369 @@ function RunRow({ run, onRollback }: { run: WebsiteOpsRun; onRollback: (runId: n
           className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50"
           onClick={() => onRollback(run.id)}
         >
-          <RotateCcw size={13} /> Rollback
+          <RotateCcw size={13} /> {copy.rollback}
         </button>
       ) : (
-        <span className="text-xs text-slate-400">No backup</span>
+        <span className="text-xs text-slate-400">{copy.noBackup}</span>
       )}
     </div>
   );
 }
 
-const WEBSITE_OPS_PROJECT_ID = 2;
+function WebsiteLinkList({ posts, copy }: { posts: Array<Record<string, unknown>>; copy: WebsiteOpsCopy }) {
+  const [expanded, setExpanded] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const visiblePosts = expanded ? posts : posts.slice(0, 5);
+
+  const handleCopy = async (url: string) => {
+    await navigator.clipboard.writeText(url);
+    setCopiedUrl(url);
+    window.setTimeout(() => setCopiedUrl(null), 1500);
+  };
+
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-2">
+          <LinkIcon size={18} />
+          <div>
+            <h2 className="text-base font-semibold text-slate-950">{copy.websiteLinks}</h2>
+            <p className="mt-0.5 text-xs text-slate-500">{copyText(copy.linkCount, { count: posts.length })}</p>
+          </div>
+        </div>
+        {posts.length > 5 && (
+          <button onClick={() => setExpanded((value) => !value)} className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50">
+            {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            {expanded ? copy.collapse : copy.expandAll}
+          </button>
+        )}
+      </div>
+
+      {posts.length === 0 ? (
+        <div className="rounded-md border border-dashed border-slate-300 px-4 py-8 text-center text-sm text-slate-500">{copy.noLinks}</div>
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {visiblePosts.map((post, index) => {
+            const url = postUrl(post);
+            const title = asText(post.title ?? post.slug ?? url);
+            return (
+              <div key={`${String(post.slug ?? url)}-${index}`} className="grid gap-3 py-3 md:grid-cols-[minmax(0,1fr)_110px_112px] md:items-center">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-slate-900">{title}</p>
+                  <p className="mt-1 truncate font-mono text-xs text-slate-500">{asText(post.slug)}</p>
+                  <p className="mt-1 break-all text-xs text-slate-500 md:hidden">{url}</p>
+                </div>
+                <p className="text-xs text-slate-500">{asText(post.date)}</p>
+                <div className="flex items-center gap-2">
+                  {url !== "-" && (
+                    <a href={url} target="_blank" rel="noreferrer" className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50" title={copy.open}>
+                      <ExternalLink size={14} />
+                    </a>
+                  )}
+                  {url !== "-" && (
+                    <button onClick={() => handleCopy(url)} className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50" title={copiedUrl === url ? copy.copied : copy.copy}>
+                      <Copy size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+function extractNumber(text: string, pattern: RegExp) {
+  const match = text.match(pattern);
+  return match ? Number(match[1]) : null;
+}
+
+function parseReferrerMonitor(text: string) {
+  return {
+    totalRefs: extractNumber(text, /(\d+)\s+total refs/i),
+    external: extractNumber(text, /\((\d+)\s+external/i),
+    noise: extractNumber(text, /(\d+)\s+noise/i),
+    suspicious: extractNumber(text, /(\d+)\s+suspicious filtered/i),
+    genuineClicks: extractNumber(text, /(\d+)\s+genuine clicks/i),
+    latest: text.match(/Latest:\s*([^\n]+)/i)?.[1] ?? null,
+  };
+}
+
+function runCounts(runs: WebsiteOpsRun[]) {
+  return {
+    completed: runs.filter((run) => run.status === "completed").length,
+    failed: runs.filter((run) => run.status === "failed").length,
+    rolledBack: runs.filter((run) => run.status === "rolled_back").length,
+    running: runs.filter((run) => run.status === "running" || run.status === "queued").length,
+  };
+}
+
+function percent(numerator: number, denominator: number) {
+  if (!denominator) return "-";
+  return `${Math.round((numerator / denominator) * 100)}%`;
+}
+
+function MiniMetric({ label, value, tone = "slate" }: { label: string; value: string | number; tone?: "slate" | "emerald" | "amber" | "rose" }) {
+  const tones = {
+    slate: "bg-slate-50 text-slate-700 ring-slate-200",
+    emerald: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+    amber: "bg-amber-50 text-amber-700 ring-amber-200",
+    rose: "bg-rose-50 text-rose-700 ring-rose-200",
+  } as const;
+  return (
+    <div className={`rounded-md px-3 py-2 ring-1 ${tones[tone]}`}>
+      <p className="text-xs opacity-75">{label}</p>
+      <p className="mt-1 text-lg font-semibold">{value}</p>
+    </div>
+  );
+}
+
+function HealthOverview({ copy, bridgeOnline, hermesOnline, scheduleEnabled, monitorAvailable }: { copy: WebsiteOpsCopy; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; monitorAvailable: boolean }) {
+  const items = [
+    { label: "Bridge", ok: bridgeOnline },
+    { label: "Hermes", ok: hermesOnline },
+    { label: copy.monitorData, ok: monitorAvailable },
+    { label: copy.scheduleHealth, ok: scheduleEnabled },
+  ];
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <h2 className="text-base font-semibold text-slate-950">{copy.healthOverview}</h2>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {items.map((item) => (
+          <div key={item.label} className="flex items-center justify-between rounded-md border border-slate-100 px-3 py-3">
+            <span className="text-sm text-slate-600">{item.label}</span>
+            <span className={`rounded-full px-2 py-1 text-xs ring-1 ${statusTone(item.ok ? "online" : "offline")}`}>{item.ok ? copy.healthy : copy.attention}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RunOutcomeChart({ copy, runs }: { copy: WebsiteOpsCopy; runs: WebsiteOpsRun[] }) {
+  const counts = runCounts(runs);
+  const data = [
+    { name: copy.completed, value: counts.completed, color: "#059669" },
+    { name: copy.failed, value: counts.failed, color: "#e11d48" },
+    { name: copy.rolledBack, value: counts.rolledBack, color: "#d97706" },
+    { name: copy.running, value: counts.running, color: "#475569" },
+  ];
+  const hasData = data.some((item) => item.value > 0);
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold text-slate-950">{copy.runOutcome}</h2>
+        <span className="text-xs text-slate-500">{runs.length}</span>
+      </div>
+      {hasData ? (
+        <ResponsiveContainer width="100%" height={220}>
+          <BarChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+            <XAxis dataKey="name" tick={{ fontSize: 11 }} stroke="#94a3b8" />
+            <YAxis allowDecimals={false} tick={{ fontSize: 11 }} stroke="#94a3b8" />
+            <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid #e2e8f0", fontSize: 12 }} />
+            <Bar dataKey="value" radius={[4, 4, 0, 0]}>{data.map((entry) => <Cell key={entry.name} fill={entry.color} />)}</Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      ) : (
+        <div className="flex h-[220px] items-center justify-center rounded-md border border-dashed border-slate-200 text-sm text-slate-500">{copy.noChartData}</div>
+      )}
+    </div>
+  );
+}
+
+function OpsPipeline({ copy, bridgeOnline, hermesOnline, latestPublished, monitorAvailable, hasRollback }: { copy: WebsiteOpsCopy; bridgeOnline: boolean; hermesOnline: boolean; latestPublished?: WebsiteOpsRun; monitorAvailable: boolean; hasRollback: boolean }) {
+  const stages = [
+    { label: copy.monitorStage, ok: bridgeOnline && monitorAvailable },
+    { label: copy.planStage, ok: hermesOnline },
+    { label: copy.publishStage, ok: Boolean(latestPublished) },
+    { label: copy.verifyStage, ok: bridgeOnline && Boolean(latestPublished) },
+    { label: copy.rollbackStage, ok: hasRollback },
+  ];
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <h2 className="text-base font-semibold text-slate-950">{copy.opsPipeline}</h2>
+      <div className="mt-4 grid gap-2 sm:grid-cols-5">
+        {stages.map((stage) => (
+          <div key={stage.label} className="rounded-md border border-slate-100 p-3">
+            <p className="text-sm font-medium text-slate-900">{stage.label}</p>
+            <p className={`mt-2 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(stage.ok ? "online" : "running")}`}>{stage.ok ? copy.completed : copy.pending}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ContentOpsPanel({ copy, posts, runs, latestPublished }: { copy: WebsiteOpsCopy; posts: Array<Record<string, unknown>>; runs: WebsiteOpsRun[]; latestPublished?: WebsiteOpsRun }) {
+  const publishRuns = runs.filter((run) => run.action === "publish_post");
+  const publishOk = publishRuns.filter((run) => run.status === "completed").length;
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <h2 className="text-base font-semibold text-slate-950">{copy.contentOps}</h2>
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <MiniMetric label={copy.publishSuccessRate} value={percent(publishOk, publishRuns.length)} tone={publishOk ? "emerald" : "slate"} />
+        <MiniMetric label={copy.publishedContent} value={publishOk} tone="slate" />
+        <MiniMetric label={copy.linkInventory} value={posts.length} tone={posts.length ? "emerald" : "amber"} />
+      </div>
+      <div className="mt-4 rounded-md border border-slate-100 p-3">
+        <p className="text-xs text-slate-500">{copy.latestPublish}</p>
+        <p className="mt-1 truncate text-sm font-medium text-slate-900">{latestPublished ? asText(latestPublished.payload?.title ?? latestPublished.payload?.slug) : copy.noCompletedPublish}</p>
+      </div>
+    </div>
+  );
+}
+
+function StrategyBoard({ copy, bridgeOnline, hermesOnline, scheduleEnabled, posts, runs }: { copy: WebsiteOpsCopy; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; posts: Array<Record<string, unknown>>; runs: WebsiteOpsRun[] }) {
+  const counts = runCounts(runs);
+  const cards = [
+    { title: copy.contentCadence, status: scheduleEnabled ? copy.healthy : copy.attention, tone: scheduleEnabled ? "emerald" : "amber" },
+    { title: copy.monitoringRisk, status: bridgeOnline ? copy.healthy : copy.attention, tone: bridgeOnline ? "emerald" : "rose" },
+    { title: copy.contentGap, status: posts.length >= 5 ? copy.healthy : copy.attention, tone: posts.length >= 5 ? "emerald" : "amber" },
+    { title: copy.rollbackSafety, status: counts.rolledBack || runs.some((run) => run.backup_ref) ? copy.healthy : copy.pending, tone: runs.some((run) => run.backup_ref) ? "emerald" : "slate" },
+    { title: "Hermes", status: hermesOnline ? copy.healthy : copy.attention, tone: hermesOnline ? "emerald" : "rose" },
+  ] as const;
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <h2 className="text-base font-semibold text-slate-950">{copy.strategyBoard}</h2>
+      <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        {cards.map((card) => <MiniMetric key={card.title} label={card.title} value={card.status} tone={card.tone} />)}
+      </div>
+    </div>
+  );
+}
+
+function MonitoringDataPanel({ copy, monitorText, monitorDuration, postsDuration }: { copy: WebsiteOpsCopy; monitorText: string; monitorDuration?: number; postsDuration?: number }) {
+  const referrer = parseReferrerMonitor(monitorText);
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <h2 className="text-base font-semibold text-slate-950">{copy.monitorData}</h2>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <MiniMetric label={copy.referrers} value={referrer.totalRefs ?? "-"} />
+        <MiniMetric label={copy.genuineClicks} value={referrer.genuineClicks ?? "-"} tone={referrer.genuineClicks ? "emerald" : "slate"} />
+        <MiniMetric label={copy.suspiciousFiltered} value={referrer.suspicious ?? "-"} tone={referrer.suspicious ? "amber" : "slate"} />
+        <MiniMetric label={copy.responseTime} value={monitorDuration ? `${monitorDuration}ms` : postsDuration ? `${postsDuration}ms` : "-"} />
+      </div>
+      <p className="mt-3 text-xs text-slate-500">{copy.latestSignal}: {referrer.latest ?? "-"}</p>
+    </div>
+  );
+}
+
+function AnalyticsSection({ copy, posts, runs, monitorText, monitorDuration, postsDuration, bridgeOnline, hermesOnline, scheduleEnabled, latestPublished }: { copy: WebsiteOpsCopy; posts: Array<Record<string, unknown>>; runs: WebsiteOpsRun[]; monitorText: string; monitorDuration?: number; postsDuration?: number; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; latestPublished?: WebsiteOpsRun }) {
+  const monitorAvailable = monitorText !== "-";
+  return (
+    <section className="mb-6 space-y-6">
+      <div>
+        <h2 className="text-lg font-semibold text-slate-950">{copy.analyticsTitle}</h2>
+        <p className="mt-1 text-sm text-slate-500">{copy.analyticsSubtitle}</p>
+      </div>
+      <HealthOverview copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} monitorAvailable={monitorAvailable} />
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <RunOutcomeChart copy={copy} runs={runs} />
+        <MonitoringDataPanel copy={copy} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} />
+      </div>
+      <ContentOpsPanel copy={copy} posts={posts} runs={runs} latestPublished={latestPublished} />
+      <OpsPipeline copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} latestPublished={latestPublished} monitorAvailable={monitorAvailable} hasRollback={runs.some((run) => Boolean(run.backup_ref) || run.action === "restore_backup")} />
+      <StrategyBoard copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} posts={posts} runs={runs} />
+    </section>
+  );
+}
+
+function AddWebsiteDrawer({ copy, locale, onClose, onCreated }: { copy: WebsiteOpsCopy; locale: string; onClose: () => void; onCreated: (projectId: number) => void }) {
+  const queryClient = useQueryClient();
+  const [url, setUrl] = useState("");
+  const [brand, setBrand] = useState("");
+  const createMutation = useMutation({
+    mutationFn: () => createMonitor({ url: normalizeWebsiteUrl(url), brand: brand.trim() || deriveBrandFromUrl(url), cron_expr: "0 9 * * *", locale }),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["website-ops-default-project"] });
+      onCreated(result.project_id);
+    },
+  });
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/30">
+      <button className="absolute inset-0 cursor-default" aria-label={copy.cancel} onClick={onClose} />
+      <aside className="relative flex h-full w-full max-w-md flex-col bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-950">{copy.addWebsiteTitle}</h2>
+            <p className="mt-1 text-sm text-slate-500">{copy.addWebsiteBody}</p>
+          </div>
+          <button onClick={onClose} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><X size={18} /></button>
+        </div>
+        <form className="flex flex-1 flex-col gap-4 p-5" onSubmit={(event) => { event.preventDefault(); if (!url.trim() || createMutation.isPending) return; createMutation.mutate(); }}>
+          <label className="grid gap-1.5 text-sm">
+            <span className="font-medium text-slate-700">{copy.websiteUrl}</span>
+            <input value={url} onChange={(event) => setUrl(event.target.value)} placeholder={copy.websiteUrlPlaceholder} className="rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400" autoFocus />
+          </label>
+          <label className="grid gap-1.5 text-sm">
+            <span className="font-medium text-slate-700">{copy.brandName}</span>
+            <input value={brand} onChange={(event) => setBrand(event.target.value)} placeholder={copy.brandNamePlaceholder} className="rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400" />
+          </label>
+          {createMutation.error ? <p className="text-sm text-rose-600">{copy.createError} {String(createMutation.error)}</p> : null}
+          <div className="mt-auto flex justify-end gap-2 border-t border-slate-100 pt-4">
+            <button type="button" onClick={onClose} className="rounded-md border border-slate-200 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50">{copy.cancel}</button>
+            <button type="submit" disabled={!url.trim() || createMutation.isPending} className="rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{createMutation.isPending ? copy.creating : copy.createWebsite}</button>
+          </div>
+        </form>
+      </aside>
+    </div>
+  );
+}
 
 export function WebsiteOpsPage() {
+  const { locale } = useI18n();
+  const uiLocale = locale === "zh" ? "zh" : "en";
+  const copy = websiteOpsCopy[uiLocale];
+  const navigate = useNavigate();
   const routeProjectId = Number(useParams().id);
   const standalone = !Number.isFinite(routeProjectId);
-  const projectId = standalone ? WEBSITE_OPS_PROJECT_ID : routeProjectId;
-  const projectQuery = useProject(projectId);
-  const queryClient = useQueryClient();
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
   const [operatorMessage, setOperatorMessage] = useState("");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [publishTime, setPublishTime] = useState("09:00");
+  const [contentDirection, setContentDirection] = useState("");
+  const [contentFileName, setContentFileName] = useState("");
+  const [automationSaved, setAutomationSaved] = useState(false);
+  const [goalBackground, setGoalBackground] = useState("");
+  const [businessIntro, setBusinessIntro] = useState("");
+  const [targetKeywords, setTargetKeywords] = useState("");
+  const [serviceRegions, setServiceRegions] = useState("");
+  const [corePages, setCorePages] = useState("");
+  const [goalSaved, setGoalSaved] = useState(false);
+  const [goalDraftOpen, setGoalDraftOpen] = useState(false);
+  const [goalDraftBrief, setGoalDraftBrief] = useState("");
 
-  const statusQuery = useQuery({
-    queryKey: ["website-ops-status", projectId],
-    queryFn: () => getWebsiteOpsStatus(projectId),
-    enabled: Number.isFinite(projectId),
-    refetchInterval: 30000,
-  });
-  const runsQuery = useQuery({
-    queryKey: ["website-ops-runs", projectId],
-    queryFn: () => listWebsiteOpsRuns(projectId),
-    enabled: Number.isFinite(projectId),
-  });
-  const conversationsQuery = useQuery({
-    queryKey: ["website-ops-conversations", projectId],
-    queryFn: () => listWebsiteOpsConversations(projectId),
-    enabled: Number.isFinite(projectId),
-  });
+  const queryClient = useQueryClient();
+  const projectsQuery = useQuery({ queryKey: ["projects"], queryFn: listProjects });
+  const defaultProjectQuery = useQuery({ queryKey: ["website-ops-default-project"], queryFn: getWebsiteOpsDefaultProject, enabled: standalone });
+  const projectId = standalone ? defaultProjectQuery.data?.project_id : routeProjectId;
+  const projectQuery = useQuery({ queryKey: ["project", projectId], queryFn: () => getProject(projectId as number), enabled: Number.isFinite(projectId) });
+  const projects = projectsQuery.data ?? [];
 
+  const statusQuery = useQuery({ queryKey: ["website-ops-status", projectId], queryFn: () => getWebsiteOpsStatus(projectId as number), enabled: Number.isFinite(projectId), refetchInterval: 30000 });
+  const runsQuery = useQuery({ queryKey: ["website-ops-runs", projectId], queryFn: () => listWebsiteOpsRuns(projectId as number), enabled: Number.isFinite(projectId) });
+  const conversationsQuery = useQuery({ queryKey: ["website-ops-conversations", projectId], queryFn: () => listWebsiteOpsConversations(projectId as number), enabled: Number.isFinite(projectId) });
   const conversations = conversationsQuery.data ?? statusQuery.data?.conversations ?? [];
   const activeConversationId = selectedConversationId ?? conversations[0]?.id ?? null;
-  const messagesQuery = useQuery({
-    queryKey: ["website-ops-messages", projectId, activeConversationId],
-    queryFn: () => listWebsiteOpsMessages(projectId, activeConversationId as number),
-    enabled: Number.isFinite(projectId) && activeConversationId != null,
-  });
+  const messagesQuery = useQuery({ queryKey: ["website-ops-messages", projectId, activeConversationId], queryFn: () => listWebsiteOpsMessages(projectId as number, activeConversationId as number), enabled: Number.isFinite(projectId) && activeConversationId != null });
 
   const invalidate = () => {
+    if (!Number.isFinite(projectId)) return;
     queryClient.invalidateQueries({ queryKey: ["website-ops-status", projectId] });
     queryClient.invalidateQueries({ queryKey: ["website-ops-runs", projectId] });
     queryClient.invalidateQueries({ queryKey: ["website-ops-conversations", projectId] });
-    if (activeConversationId != null) {
-      queryClient.invalidateQueries({ queryKey: ["website-ops-messages", projectId, activeConversationId] });
-    }
+    if (activeConversationId != null) queryClient.invalidateQueries({ queryKey: ["website-ops-messages", projectId, activeConversationId] });
   };
 
-  const autopilotMutation = useMutation({
-    mutationFn: () => runWebsiteOpsAutopilot(projectId),
-    onSuccess: (result) => {
-      if (result.conversation?.id) setSelectedConversationId(result.conversation.id);
-      invalidate();
-    },
-  });
-  const chatMutation = useMutation({
-    mutationFn: (message: string) => sendWebsiteOpsChat(projectId, message),
-    onSuccess: (result) => {
-      if (result.conversation?.id) setSelectedConversationId(result.conversation.id);
-      setOperatorMessage("");
-      invalidate();
-    },
-  });
-  const rollbackMutation = useMutation({
-    mutationFn: (runId: number) => rollbackWebsiteOpsRun(projectId, runId),
-    onSuccess: invalidate,
-  });
-  const actionMutation = useMutation({
-    mutationFn: (action: string) => runWebsiteOpsAction(projectId, action, {}),
-    onSuccess: invalidate,
-  });
+  const chatMutation = useMutation({ mutationFn: (message: string) => sendWebsiteOpsChat(projectId as number, message, locale), onSuccess: (result) => { if (result.conversation?.id) setSelectedConversationId(result.conversation.id); setOperatorMessage(""); invalidate(); } });
+  const rollbackMutation = useMutation({ mutationFn: (runId: number) => rollbackWebsiteOpsRun(projectId as number, runId), onSuccess: invalidate });
+  const actionMutation = useMutation({ mutationFn: (action: string) => runWebsiteOpsAction(projectId as number, action, { locale }), onSuccess: invalidate });
 
   const postsStdout = bridgeStdout(statusQuery.data?.posts);
   const posts = Array.isArray(postsStdout) ? (postsStdout as Array<Record<string, unknown>>) : [];
@@ -180,10 +750,80 @@ export function WebsiteOpsPage() {
   const runs = runsQuery.data ?? statusQuery.data?.recent_runs ?? [];
   const messages = messagesQuery.data ?? [];
   const latestConversation = conversations[0];
+  const scheduleJob = statusQuery.data?.schedule?.job ?? null;
+  const latestPublished = useMemo(() => runs.find((run) => run.action === "publish_post" && run.status === "completed"), [runs]);
+  const monitorDuration = bridgeDuration(statusQuery.data?.monitor);
+  const postsDuration = bridgeDuration(statusQuery.data?.posts);
+  const scheduleEnabled = Boolean(scheduleJob?.enabled);
 
-  const latestPublished = useMemo(() => {
-    return runs.find((run) => run.action === "publish_post" && run.status === "completed");
-  }, [runs]);
+  useEffect(() => {
+    if (scheduleJob?.cron_expr) setPublishTime(cronToBeijingTime(scheduleJob.cron_expr));
+  }, [scheduleJob?.cron_expr]);
+
+  useEffect(() => {
+    const goal = statusQuery.data?.goal;
+    if (!goal) return;
+    setGoalBackground(goal.background || "");
+    setBusinessIntro(goal.business_intro || "");
+    setTargetKeywords((goal.target_keywords || []).join("\n"));
+    setServiceRegions((goal.service_regions || []).join("\n"));
+    setCorePages((goal.core_pages || []).join("\n"));
+  }, [statusQuery.data?.goal]);
+
+  const automationMutation = useMutation({
+    mutationFn: async () => {
+      const schedule = await updateWebsiteOpsSchedule(projectId as number, beijingTimeToUtcCron(publishTime), true, locale);
+      const brief = contentDirection.trim();
+      if (brief) {
+        const prefix = uiLocale === "zh" ? "自动化内容方向：" : "Automation content brief:";
+        await sendWebsiteOpsChat(projectId as number, `${prefix}\n${brief}`, locale);
+      }
+      return schedule;
+    },
+    onSuccess: () => {
+      setAutomationSaved(true);
+      window.setTimeout(() => setAutomationSaved(false), 1800);
+      invalidate();
+    },
+  });
+
+  const goalMutation = useMutation({
+    mutationFn: () => updateWebsiteOpsGoal(projectId as number, {
+      background: goalBackground,
+      business_intro: businessIntro,
+      target_keywords: targetKeywords.split(/[,，\n]+/).map((item) => item.trim()).filter(Boolean),
+      service_regions: serviceRegions.split(/[,，\n]+/).map((item) => item.trim()).filter(Boolean),
+      core_pages: corePages.split(/[,，\n]+/).map((item) => item.trim()).filter(Boolean),
+      updated_source: "operator",
+    }),
+    onSuccess: () => {
+      setGoalSaved(true);
+      window.setTimeout(() => setGoalSaved(false), 1800);
+      invalidate();
+    },
+  });
+
+  const goalDraftMutation = useMutation({
+    mutationFn: () => draftWebsiteOpsGoal(projectId as number, goalDraftBrief, locale),
+    onSuccess: (result) => {
+      const goal = result.goal;
+      setGoalBackground(goal.background || "");
+      setBusinessIntro(goal.business_intro || "");
+      setTargetKeywords((goal.target_keywords || []).join("\n"));
+      setServiceRegions((goal.service_regions || []).join("\n"));
+      setCorePages((goal.core_pages || []).join("\n"));
+      setGoalDraftOpen(false);
+    },
+  });
+
+  const handleContentFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setContentFileName(file.name);
+    setContentDirection((current) => [current.trim(), `[${file.name}]\n${text.slice(0, 12000)}`].filter(Boolean).join("\n\n"));
+    event.target.value = "";
+  };
 
   const submitChat = () => {
     const message = operatorMessage.trim();
@@ -191,198 +831,87 @@ export function WebsiteOpsPage() {
     chatMutation.mutate(message);
   };
 
+  if (standalone && defaultProjectQuery.isLoading) return <div className="flex min-h-[420px] items-center justify-center text-sm text-slate-500">{copy.loading}</div>;
+
+  if (!Number.isFinite(projectId)) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-10">
+        <div className="rounded-md border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700">{defaultProjectQuery.data?.error || copy.noProject}</div>
+        <button onClick={() => setDrawerOpen(true)} className="mt-4 inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white"><Plus size={16} /> {copy.addWebsite}</button>
+        {goalDraftOpen && (<div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/30 px-4"><button className="absolute inset-0 cursor-default" aria-label={copy.cancel} onClick={() => setGoalDraftOpen(false)} /><div className="relative w-full max-w-2xl rounded-md bg-white shadow-xl"><div className="flex items-center justify-between border-b border-slate-200 px-5 py-4"><div><h2 className="text-base font-semibold text-slate-950">{copy.aiDraftGoalTitle}</h2><p className="mt-1 text-sm text-slate-500">{copy.aiDraftGoalHint}</p></div><button onClick={() => setGoalDraftOpen(false)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><X size={18} /></button></div><div className="p-5"><textarea value={goalDraftBrief} onChange={(event) => setGoalDraftBrief(event.target.value)} rows={6} placeholder={copy.aiDraftGoalPlaceholder} className="w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6 outline-none focus:border-slate-400" />{goalDraftMutation.error ? <p className="mt-2 text-sm text-rose-600">{String(goalDraftMutation.error)}</p> : null}<div className="mt-4 flex justify-end gap-2"><button type="button" onClick={() => setGoalDraftOpen(false)} className="rounded-md border border-slate-200 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50">{copy.cancel}</button><button type="button" onClick={() => goalDraftMutation.mutate()} disabled={goalDraftMutation.isPending || !goalDraftBrief.trim()} className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"><Bot size={15} /> {goalDraftMutation.isPending ? copy.applyingDraft : copy.generateGoal}</button></div></div></div></div>)}
+      {drawerOpen && <AddWebsiteDrawer copy={copy} locale={locale} onClose={() => setDrawerOpen(false)} onCreated={(id) => navigate(`/projects/${id}/website-ops`)} />}
+      </div>
+    );
+  }
+
+  const resolvedProjectId = projectId as number;
+  const activeProject = projectQuery.data;
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8">
       <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          {standalone ? (
-            <p className="text-sm text-slate-500">OpenCMO</p>
-          ) : (
-            <Link to={`/projects/${projectId}`} className="text-sm text-slate-500 hover:text-slate-900">
-              {projectQuery.data?.brand_name ?? "Project"}
-            </Link>
-          )}
-          <h1 className="mt-1 text-2xl font-semibold text-slate-950">官网运营</h1>
-          <p className="mt-1 max-w-3xl text-sm text-slate-500">
-            Hermes 与 Website Agent 协作处理官网监控、发布、验证和回滚。
-          </p>
+          {standalone ? <p className="text-sm text-slate-500">OpenCMO</p> : <Link to={`/projects/${resolvedProjectId}`} className="text-sm text-slate-500 hover:text-slate-900">{activeProject?.brand_name ?? "Project"}</Link>}
+          <h1 className="mt-1 text-2xl font-semibold text-slate-950">{copy.title}</h1>
+          <p className="mt-1 max-w-3xl text-sm text-slate-500">{copy.subtitle}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => actionMutation.mutate("monitor_scan")}
-            disabled={actionMutation.isPending}
-            className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-2 text-sm text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw size={16} /> Scan
-          </button>
-          <button
-            onClick={() => autopilotMutation.mutate()}
-            disabled={autopilotMutation.isPending}
-            className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-          >
-            <Play size={16} /> Run autopilot
-          </button>
+          <label className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"><Globe2 size={16} /><span className="text-xs text-slate-500">{copy.currentSite}</span><select value={resolvedProjectId} onChange={(event) => navigate(`/projects/${Number(event.target.value)}/website-ops`)} className="max-w-[220px] bg-transparent text-sm font-medium text-slate-900 outline-none" aria-label={copy.chooseSite}>{projects.map((project: Project) => <option key={project.id} value={project.id}>{project.brand_name} - {project.url}</option>)}{projects.length === 0 && <option value={resolvedProjectId}>{activeProject?.brand_name ?? copy.chooseSite}</option>}</select></label>
+          <button onClick={() => setDrawerOpen(true)} className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-2 text-sm text-slate-800 hover:bg-slate-50"><Plus size={16} /> {copy.addWebsite}</button>
+          <button onClick={() => actionMutation.mutate("monitor_scan")} disabled={actionMutation.isPending} className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-2 text-sm text-slate-800 hover:bg-slate-50 disabled:opacity-50"><RefreshCw size={16} /> {copy.scan}</button>
         </div>
       </div>
 
-      {!standalone && <ProjectTabs projectId={projectId} />}
+      {!standalone && <ProjectTabs projectId={resolvedProjectId} />}
 
       <section className="mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-md border border-slate-200 bg-white p-4">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Bridge</p>
-            {bridgeOnline ? <CheckCircle2 className="text-emerald-600" size={18} /> : <XCircle className="text-rose-600" size={18} />}
-          </div>
-          <p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(bridgeOnline ? "online" : "offline")}`}>
-            {bridgeOnline ? "online" : "offline"}
-          </p>
-        </div>
-        <div className="rounded-md border border-slate-200 bg-white p-4">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">Hermes</p>
-            <Bot size={18} className={hermesOnline ? "text-emerald-600" : "text-rose-600"} />
-          </div>
-          <p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(hermesOnline ? "online" : "offline")}`}>
-            {hermesOnline ? "online" : "offline"}
-          </p>
-        </div>
-        <div className="rounded-md border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">Autopilot</p>
-          <p className="mt-3 inline-flex rounded-full bg-slate-950 px-2 py-1 text-xs text-white">full auto</p>
-          <p className="mt-2 text-xs text-slate-500">{statusQuery.data?.autopilot?.loop ?? "monitor_to_publish"}</p>
-        </div>
-        <div className="rounded-md border border-slate-200 bg-white p-4">
-          <p className="text-xs font-medium text-slate-500">Latest publish</p>
-          <p className="mt-3 truncate text-sm font-medium text-slate-900">
-            {latestPublished ? asText(latestPublished.payload?.slug) : "No completed publish"}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">{latestPublished?.created_at ?? "-"}</p>
-        </div>
+        <div className="rounded-md border border-slate-200 bg-white p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-500">Bridge</p>{bridgeOnline ? <CheckCircle2 className="text-emerald-600" size={18} /> : <XCircle className="text-rose-600" size={18} />}</div><p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(bridgeOnline ? "online" : "offline")}`}>{bridgeOnline ? "online" : "offline"}</p></div>
+        <div className="rounded-md border border-slate-200 bg-white p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-500">Hermes</p><Bot size={18} className={hermesOnline ? "text-emerald-600" : "text-rose-600"} /></div><p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(hermesOnline ? "online" : "offline")}`}>{hermesOnline ? "online" : "offline"}</p></div>
+        <div className="rounded-md border border-slate-200 bg-white p-4"><p className="text-xs font-medium text-slate-500">Autopilot</p><p className="mt-3 inline-flex rounded-full bg-slate-950 px-2 py-1 text-xs text-white">{copy.fullAuto}</p><p className="mt-2 text-xs text-slate-500">{statusQuery.data?.autopilot?.loop ?? "monitor_to_publish"}</p></div>
+        <div className="rounded-md border border-slate-200 bg-white p-4"><p className="text-xs font-medium text-slate-500">{copy.latestPublish}</p><p className="mt-3 truncate text-sm font-medium text-slate-900">{latestPublished ? asText(latestPublished.payload?.slug) : copy.noCompletedPublish}</p><p className="mt-1 text-xs text-slate-500">{latestPublished?.created_at ?? "-"}</p></div>
       </section>
+
+      <AnalyticsSection copy={copy} posts={posts} runs={runs} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} latestPublished={latestPublished} />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
         <section className="min-w-0 space-y-6">
           <div className="rounded-md border border-slate-200 bg-white">
-            <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 md:flex-row md:items-center md:justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <MessageSquare size={18} />
-                  <h2 className="text-base font-semibold text-slate-950">Agent conversation</h2>
-                </div>
-                <p className="mt-1 text-sm text-slate-500">
-                  {latestConversation?.summary || "Run autopilot or send an operator request to start a conversation."}
-                </p>
-              </div>
-              <select
-                value={activeConversationId ?? ""}
-                onChange={(event) => setSelectedConversationId(Number(event.target.value) || null)}
-                className="rounded-md border border-slate-200 px-3 py-2 text-sm"
-              >
-                {conversations.length === 0 && <option value="">No conversations</option>}
-                {conversations.map((conversation: WebsiteOpsConversation) => (
-                  <option key={conversation.id} value={conversation.id}>
-                    #{conversation.id} {conversation.status} - {conversation.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="max-h-[620px] space-y-4 overflow-y-auto bg-slate-50 px-5 py-5">
-              {messages.length === 0 ? (
-                <div className="rounded-md border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
-                  No agent messages yet.
-                </div>
-              ) : (
-                messages.map((message) => <MessageBubble key={message.id} message={message} />)
-              )}
-            </div>
-            <div className="border-t border-slate-200 p-4">
-              <div className="flex gap-2">
-                <input
-                  value={operatorMessage}
-                  onChange={(event) => setOperatorMessage(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") submitChat();
-                  }}
-                  placeholder="Ask Hermes to inspect, plan, or operate the site"
-                  className="min-w-0 flex-1 rounded-md border border-slate-200 px-3 py-2 text-sm"
-                />
-                <button
-                  onClick={submitChat}
-                  disabled={chatMutation.isPending || !operatorMessage.trim()}
-                  className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-                >
-                  <Send size={16} /> Send
-                </button>
-              </div>
-              {autopilotMutation.error || chatMutation.error ? (
-                <p className="mt-2 text-sm text-rose-600">{String(autopilotMutation.error || chatMutation.error)}</p>
-              ) : null}
-            </div>
+            <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 md:flex-row md:items-center md:justify-between"><div><div className="flex items-center gap-2"><MessageSquare size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.agentConversation}</h2></div><p className="mt-1 text-sm text-slate-500">{latestConversation?.summary || copy.conversationHint}</p></div><select value={activeConversationId ?? ""} onChange={(event) => setSelectedConversationId(Number(event.target.value) || null)} className="rounded-md border border-slate-200 px-3 py-2 text-sm">{conversations.length === 0 && <option value="">{copy.noConversations}</option>}{conversations.map((conversation: WebsiteOpsConversation) => <option key={conversation.id} value={conversation.id}>#{conversation.id} {conversation.status} - {conversation.title}</option>)}</select></div>
+            <div className="max-h-[620px] space-y-4 overflow-y-auto bg-slate-50 px-5 py-5">{messages.length === 0 ? <div className="rounded-md border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">{copy.noMessages}</div> : messages.map((message) => <MessageBubble key={message.id} message={message} />)}</div>
+            <div className="border-t border-slate-200 p-4"><div className="flex gap-2"><input value={operatorMessage} onChange={(event) => setOperatorMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") submitChat(); }} placeholder={copy.chatPlaceholder} className="min-w-0 flex-1 rounded-md border border-slate-200 px-3 py-2 text-sm" /><button onClick={submitChat} disabled={chatMutation.isPending || !operatorMessage.trim()} className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"><Send size={16} /> {copy.send}</button></div>{chatMutation.error ? <p className="mt-2 text-sm text-rose-600">{String(chatMutation.error)}</p> : null}</div>
           </div>
-
-          <div className="rounded-md border border-slate-200 bg-white p-5">
-            <div className="mb-4 flex items-center gap-2">
-              <FileText size={18} />
-              <h2 className="text-base font-semibold text-slate-950">Current posts</h2>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[680px] text-left text-sm">
-                <thead className="text-xs text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-3">Title</th>
-                    <th className="pr-3">Slug</th>
-                    <th className="pr-3">Date</th>
-                    <th>URL</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {posts.map((post) => (
-                    <tr key={String(post.slug)} className="border-t border-slate-100">
-                      <td className="py-2 pr-3">{asText(post.title)}</td>
-                      <td className="pr-3 font-mono text-xs">{asText(post.slug)}</td>
-                      <td className="pr-3">{asText(post.date)}</td>
-                      <td className="max-w-[280px] truncate text-slate-500">{asText(post.url)}</td>
-                    </tr>
-                  ))}
-                  {posts.length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="border-t border-slate-100 py-6 text-center text-slate-500">
-                        No posts returned by website-cli.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <WebsiteLinkList posts={posts} copy={copy} />
         </section>
-
         <aside className="space-y-6">
           <div className="rounded-md border border-slate-200 bg-white p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <ShieldCheck size={18} />
-              <h2 className="text-base font-semibold text-slate-950">Monitor summary</h2>
-            </div>
-            <p className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{monitorText}</p>
-            <p className="mt-3 text-xs text-slate-500">
-              Last response time: {bridgeDuration(statusQuery.data?.monitor) ? `${bridgeDuration(statusQuery.data?.monitor)}ms` : "-"}
-            </p>
+            <div className="mb-3 flex items-center justify-between gap-3"><div className="flex items-center gap-2"><Globe2 size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.goalSettings}</h2></div><button onClick={() => setGoalDraftOpen(true)} className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Bot size={13} /> {copy.aiDraftGoal}</button></div>
+            <p className="mb-4 text-sm leading-6 text-slate-500">{copy.goalHint}</p>
+            <label className="block text-sm font-medium text-slate-700">{copy.goalSettings}<textarea value={goalBackground} onChange={(event) => setGoalBackground(event.target.value)} rows={8} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <label className="mt-4 block text-sm font-medium text-slate-700">{copy.businessIntro}<textarea value={businessIntro} onChange={(event) => setBusinessIntro(event.target.value)} rows={3} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <label className="mt-4 block text-sm font-medium text-slate-700">{copy.targetKeywords}<textarea value={targetKeywords} onChange={(event) => setTargetKeywords(event.target.value)} rows={3} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <label className="mt-4 block text-sm font-medium text-slate-700">{copy.serviceRegions}<textarea value={serviceRegions} onChange={(event) => setServiceRegions(event.target.value)} rows={2} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <label className="mt-4 block text-sm font-medium text-slate-700">{copy.corePages}<textarea value={corePages} onChange={(event) => setCorePages(event.target.value)} rows={4} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <button onClick={() => goalMutation.mutate()} disabled={goalMutation.isPending || !goalBackground.trim()} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"><RefreshCw size={15} /> {goalMutation.isPending ? copy.savingAutomation : copy.saveGoal}</button>
+            {goalSaved ? <p className="mt-2 text-sm text-emerald-700">{copy.goalSaved}</p> : null}
+            {goalMutation.error ? <p className="mt-2 text-sm text-rose-600">{String(goalMutation.error)}</p> : null}
           </div>
-
           <div className="rounded-md border border-slate-200 bg-white p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <Activity size={18} />
-              <h2 className="text-base font-semibold text-slate-950">Runs</h2>
-            </div>
-            <div>
-              {runs.map((run) => (
-                <RunRow key={run.id} run={run} onRollback={(runId) => rollbackMutation.mutate(runId)} />
-              ))}
-              {runs.length === 0 && <p className="py-6 text-center text-sm text-slate-500">No runs yet.</p>}
-            </div>
+            <div className="mb-3 flex items-center gap-2"><RefreshCw size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.automationSettings}</h2></div>
+            <p className="mb-4 text-sm leading-6 text-slate-500">{copy.automationHint}</p>
+            <div className="space-y-2 text-sm text-slate-700"><p>{copy.status}: {scheduleJob?.enabled ? copy.enabled : copy.notEnabled}</p><p>{copy.cron}: <span className="font-mono">{scheduleJob?.cron_expr ?? "0 1 * * *"}</span></p><p>{copy.lastRun}: {scheduleJob?.last_run_at ?? "-"}</p></div>
+            <label className="mt-4 block text-sm font-medium text-slate-700">{copy.publishTime}<input type="time" value={publishTime} onChange={(event) => setPublishTime(event.target.value)} className="mt-2 w-full rounded-md border border-slate-200 px-3 py-2 text-sm" /></label>
+            <label className="mt-4 block text-sm font-medium text-slate-700">{copy.contentDirection}<textarea value={contentDirection} onChange={(event) => setContentDirection(event.target.value)} rows={7} placeholder={copy.contentDirectionPlaceholder} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label>
+            <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-800 hover:bg-slate-50"><Copy size={15} /> {copy.uploadBrief}<input type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" onChange={handleContentFile} className="sr-only" /></label>
+            {contentFileName ? <p className="mt-2 text-xs text-slate-500">{copy.fileLoaded}: {contentFileName}</p> : null}
+            <button onClick={() => automationMutation.mutate()} disabled={automationMutation.isPending} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"><RefreshCw size={15} /> {automationMutation.isPending ? copy.savingAutomation : copy.saveAutomation}</button>
+            {automationSaved ? <p className="mt-2 text-sm text-emerald-700">{copy.automationSaved}</p> : null}
+            {automationMutation.error ? <p className="mt-2 text-sm text-rose-600">{String(automationMutation.error)}</p> : null}
           </div>
+          <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><ShieldCheck size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.monitorSummary}</h2></div><p className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{monitorText}</p><p className="mt-3 text-xs text-slate-500">{copy.lastResponseTime}: {bridgeDuration(statusQuery.data?.monitor) ? `${bridgeDuration(statusQuery.data?.monitor)}ms` : "-"}</p></div>
+          <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><Activity size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.runs}</h2></div><div>{runs.map((run) => <RunRow key={run.id} run={run} onRollback={(runId) => rollbackMutation.mutate(runId)} copy={copy} />)}{runs.length === 0 && <p className="py-6 text-center text-sm text-slate-500">{copy.noRuns}</p>}</div></div>
         </aside>
       </div>
+      {drawerOpen && <AddWebsiteDrawer copy={copy} locale={locale} onClose={() => setDrawerOpen(false)} onCreated={(id) => navigate(`/projects/${id}/website-ops`)} />}
     </div>
   );
 }

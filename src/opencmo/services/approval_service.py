@@ -11,6 +11,7 @@ _APPROVAL_CHANNELS = {
     "reddit_reply": "reddit",
     "twitter_post": "twitter",
     "blog_post": "blog",
+    "website_post": "website",
     "reddit_comment": "reddit",
 }
 
@@ -63,6 +64,18 @@ async def _preview_approval_payload(approval_type: str, payload: dict) -> tuple[
     elif approval_type == "twitter_post":
         _require_payload_fields(payload, "text")
         result = await publishers.publish_tweet_impl(payload["text"], dry_run=True)
+    elif approval_type == "website_post":
+        _require_payload_fields(payload, "title", "slug", "body")
+        result = {
+            "ok": True,
+            "preview": {
+                "title": payload.get("title", ""),
+                "slug": payload.get("slug", ""),
+                "summary": payload.get("summary", ""),
+                "body": payload.get("body", "")[:500],
+                "content_preview": payload.get("body", "")[:300] + "...",
+            },
+        }
     elif approval_type in ("blog_post", "reddit_comment"):
         _require_payload_fields(payload, "body")
         result = {
@@ -95,6 +108,19 @@ async def _execute_approval_payload(approval_type: str, payload: dict) -> dict:
         )
     if approval_type == "twitter_post":
         return await publishers.publish_tweet_impl(payload["text"], dry_run=False)
+    if approval_type == "website_post":
+        from opencmo.services import website_ops_service
+
+        project_id = int(payload.get("project_id") or 0)
+        if project_id <= 0:
+            return {"ok": False, "error": "website_post payload requires project_id."}
+        publish_payload = {key: value for key, value in payload.items() if key != "project_id"}
+        return await website_ops_service.execute_action(
+            project_id,
+            "publish_post",
+            publish_payload,
+            source="approval",
+        )
     if approval_type in ("blog_post", "reddit_comment"):
         # Internal draft — store as campaign artifact, no external publish needed
         return await publishers.save_blog_draft_impl(payload)
@@ -151,8 +177,8 @@ async def approve_approval(approval_id: int, decision_note: str = "") -> dict:
 
     channel = approval["channel"]
     await _hydrate_publish_settings(channel)
-    # Blog drafts are internal — skip the external publish gate
-    if channel != "blog" and os.environ.get("OPENCMO_AUTO_PUBLISH", "0") != "1":
+    # Blog drafts and Website Ops approvals are controlled internal flows.
+    if channel not in {"blog", "website"} and os.environ.get("OPENCMO_AUTO_PUBLISH", "0") != "1":
         return {
             "ok": False,
             "error": "OPENCMO_AUTO_PUBLISH is not enabled.",

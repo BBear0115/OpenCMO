@@ -63,6 +63,21 @@ async def ensure_website_ops_schema() -> None:
         await db.execute(
             "CREATE INDEX IF NOT EXISTS idx_website_ops_messages_conversation_created ON website_ops_messages(conversation_id, created_at, id)"
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS website_ops_goals (
+                project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+                background TEXT NOT NULL DEFAULT '',
+                business_intro TEXT NOT NULL DEFAULT '',
+                target_keywords_json TEXT NOT NULL DEFAULT '[]',
+                service_regions_json TEXT NOT NULL DEFAULT '[]',
+                core_pages_json TEXT NOT NULL DEFAULT '[]',
+                updated_source TEXT NOT NULL DEFAULT 'manual',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
         await db.commit()
     finally:
         await db.close()
@@ -378,3 +393,86 @@ async def list_website_ops_messages(conversation_id: int) -> list[dict]:
         return [_message_row_to_dict(row) for row in rows]
     finally:
         await db.close()
+
+
+def _goal_row_to_dict(row) -> dict:
+    return {
+        "project_id": row[0],
+        "background": row[1] or "",
+        "business_intro": row[2] or "",
+        "target_keywords": json.loads(row[3] or "[]"),
+        "service_regions": json.loads(row[4] or "[]"),
+        "core_pages": json.loads(row[5] or "[]"),
+        "updated_source": row[6] or "manual",
+        "created_at": row[7],
+        "updated_at": row[8],
+    }
+
+
+async def get_website_ops_goal(project_id: int) -> dict | None:
+    await ensure_website_ops_schema()
+    db = await get_db()
+    try:
+        cursor = await db.execute(
+            """
+            SELECT project_id, background, business_intro, target_keywords_json,
+                   service_regions_json, core_pages_json, updated_source, created_at, updated_at
+              FROM website_ops_goals
+             WHERE project_id = ?
+            """,
+            (project_id,),
+        )
+        row = await cursor.fetchone()
+        return _goal_row_to_dict(row) if row else None
+    finally:
+        await db.close()
+
+
+async def upsert_website_ops_goal(
+    project_id: int,
+    *,
+    background: str,
+    business_intro: str = "",
+    target_keywords: list[str] | None = None,
+    service_regions: list[str] | None = None,
+    core_pages: list[str] | None = None,
+    updated_source: str = "manual",
+) -> dict:
+    await ensure_website_ops_schema()
+    keywords = [str(item).strip() for item in (target_keywords or []) if str(item).strip()]
+    regions = [str(item).strip() for item in (service_regions or []) if str(item).strip()]
+    pages = [str(item).strip() for item in (core_pages or []) if str(item).strip()]
+    db = await get_db()
+    try:
+        await db.execute(
+            """
+            INSERT INTO website_ops_goals
+                (project_id, background, business_intro, target_keywords_json, service_regions_json, core_pages_json, updated_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id) DO UPDATE SET
+                background = excluded.background,
+                business_intro = excluded.business_intro,
+                target_keywords_json = excluded.target_keywords_json,
+                service_regions_json = excluded.service_regions_json,
+                core_pages_json = excluded.core_pages_json,
+                updated_source = excluded.updated_source,
+                updated_at = datetime('now')
+            """,
+            (
+                project_id,
+                background,
+                business_intro,
+                json.dumps(keywords, ensure_ascii=False),
+                json.dumps(regions, ensure_ascii=False),
+                json.dumps(pages, ensure_ascii=False),
+                updated_source,
+            ),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+    goal = await get_website_ops_goal(project_id)
+    if goal is None:
+        raise RuntimeError("Website ops goal was not saved")
+    return goal
+
