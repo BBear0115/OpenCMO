@@ -895,7 +895,7 @@ The user only talks with OpenCMO Agent. Do not frame this as an agent group chat
 User request:
 {message}
 
-Respond in Chinese as OpenCMO Agent. Be concise and operational. If a website-cli action should run, name the action and payload in JSON.
+Respond in Chinese as OpenCMO Agent. Be concise and operational. If the user asks to publish, update, edit, delete, upload, fix, or otherwise change the website, you must include executable JSON in this exact shape: {{"actions":[{{"action":"publish_post|edit_post|delete_post|upload_image|restore_backup","payload":{{...}}}}]}}. For vague publish requests, choose publish_post and generate a concise title, slug, summary, and content from the request.
 """.strip() if locale == "zh" else f"""
 You are OpenCMO Agent, the single user-facing website operations assistant for {target_site}.
 The user only talks with OpenCMO Agent. Do not frame this as an agent group chat, do not introduce Hermes as a separate participant, and do not expose internal handoffs.
@@ -904,7 +904,7 @@ The user only talks with OpenCMO Agent. Do not frame this as an agent group chat
 User request:
 {message}
 
-Respond in English as OpenCMO Agent. Be concise and operational. If a website-cli action should run, name the action and payload in JSON.
+Respond in English as OpenCMO Agent. Be concise and operational. If the user asks to publish, update, edit, delete, upload, fix, or otherwise change the website, you must include executable JSON in this exact shape: {{"actions":[{{"action":"publish_post|edit_post|delete_post|upload_image|restore_backup","payload":{{...}}}}]}}. For vague publish requests, choose publish_post and generate a concise title, slug, summary, and content from the request.
 """.strip()
     hermes = await execute_passthrough("hermes_oneshot", {"prompt": prompt, "timeout": 120}, timeout=150)
     hermes_text = _text_from_bridge(hermes)
@@ -919,6 +919,35 @@ Respond in English as OpenCMO Agent. Be concise and operational. If a website-cl
     )
 
     action_requests = _extract_action_requests(hermes_text)
+    requested_update = _looks_like_website_update_request(message)
+    if requested_update and hermes_ok and not action_requests:
+        repair_prompt = f"""
+You are OpenCMO Agent action parser for {target_site}.
+The previous response did not include executable website actions.
+Convert the user request into executable JSON only, with no prose.
+
+Allowed actions: publish_post, edit_post, delete_post, upload_image, restore_backup.
+For vague requests to publish or send a website update, use publish_post and infer a concise title, slug, summary, content, status=published, and author=OpenCMO.
+For replace/edit requests, use edit_post with the most specific payload possible.
+
+User request:
+{message}
+
+Return exactly: {{"actions":[{{"action":"publish_post","payload":{{...}}}}]}}
+""".strip()
+        repair = await execute_passthrough("hermes_oneshot", {"prompt": repair_prompt, "timeout": 120}, timeout=150)
+        repair_text = _text_from_bridge(repair)
+        repair_requests = _extract_action_requests(repair_text)
+        await website_ops_storage.add_website_ops_message(
+            conversation_id,
+            project_id,
+            role="assistant",
+            agent="OpenCMO Agent",
+            content=repair_text or "OpenCMO Agent returned no executable action.",
+            metadata={"ok": bool(repair.get("ok")) if isinstance(repair, dict) else False, "channel": "direct_operator", "upstream": "hermes_action_repair"},
+        )
+        if repair_requests:
+            action_requests = repair_requests
     action_results = []
     for item in action_requests:
         action = item["action"]
@@ -947,7 +976,6 @@ Respond in English as OpenCMO Agent. Be concise and operational. If a website-cl
                 metadata={"review": review},
             )
 
-    requested_update = _looks_like_website_update_request(message)
     if requested_update and hermes_ok and not action_requests:
         review = {
             "ok": False,
