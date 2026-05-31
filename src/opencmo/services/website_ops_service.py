@@ -866,17 +866,26 @@ async def autopilot_run(project_id: int, locale: str = "zh") -> dict:
     }
 
 
-async def create_operator_message(project_id: int, message: str, locale: str = "zh") -> dict:
+async def create_operator_message(project_id: int, message: str, locale: str = "zh", conversation_id: int | None = None) -> dict:
     locale = _normalize_website_ops_locale(locale)
     project = await storage.get_project(project_id)
     if not project:
         return {"ok": False, "error": "Project not found."}
-    conversation = await website_ops_storage.create_website_ops_conversation(
-        project_id,
-        f"OpenCMO Agent request {date.today().isoformat()}",
-        "用户与 OpenCMO Agent 直连对话" if locale == "zh" else "Direct OpenCMO Agent conversation",
-    )
-    conversation_id = int(conversation["id"])
+    if conversation_id is not None:
+        conversation = await website_ops_storage.get_website_ops_conversation(int(conversation_id))
+        if not conversation or int(conversation["project_id"]) != int(project_id):
+            return {"ok": False, "error": "Conversation not found."}
+        conversation_id = int(conversation["id"])
+        previous_messages = await website_ops_storage.list_website_ops_messages(conversation_id)
+        await website_ops_storage.update_website_ops_conversation(conversation_id, status="running")
+    else:
+        conversation = await website_ops_storage.create_website_ops_conversation(
+            project_id,
+            f"OpenCMO Agent request {date.today().isoformat()}",
+            "用户与 OpenCMO Agent 直连对话" if locale == "zh" else "Direct OpenCMO Agent conversation",
+        )
+        conversation_id = int(conversation["id"])
+        previous_messages = []
     await website_ops_storage.add_website_ops_message(
         conversation_id,
         project_id,
@@ -887,10 +896,20 @@ async def create_operator_message(project_id: int, message: str, locale: str = "
     )
     goal = (await get_goal(project_id)).get("goal")
     target_site = os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com")
+    context_lines = []
+    for item in previous_messages[-12:]:
+        agent = str(item.get("agent") or item.get("role") or "message")
+        content = str(item.get("content") or "").strip()
+        if content:
+            context_lines.append(f"{agent}: {content[:1200]}")
+    conversation_context = "\n".join(context_lines) if context_lines else "-"
     prompt = f"""
 You are OpenCMO Agent, the single user-facing website operations assistant for {target_site}.
 The user only talks with OpenCMO Agent. Do not frame this as an agent group chat, do not introduce Hermes as a separate participant, and do not expose internal handoffs.
 {_format_goal_for_prompt(goal)}
+
+Conversation so far:
+{conversation_context}
 
 User request:
 {message}
@@ -900,6 +919,9 @@ Respond in Chinese as OpenCMO Agent. Be concise and operational. If the user ask
 You are OpenCMO Agent, the single user-facing website operations assistant for {target_site}.
 The user only talks with OpenCMO Agent. Do not frame this as an agent group chat, do not introduce Hermes as a separate participant, and do not expose internal handoffs.
 {_format_goal_for_prompt(goal)}
+
+Conversation so far:
+{conversation_context}
 
 User request:
 {message}

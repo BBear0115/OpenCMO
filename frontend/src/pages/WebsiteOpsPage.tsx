@@ -10,7 +10,11 @@ import {
   Globe2,
   Link as LinkIcon,
   MessageSquare,
+  History,
+  Mic,
+  Paperclip,
   Plus,
+  Sparkles,
   RefreshCw,
   RotateCcw,
   Send,
@@ -123,8 +127,8 @@ const websiteOpsCopy = {
   en: {
     loading: "Loading Website Ops project...",
     noProject: "No Website Ops project is configured.",
-    title: "Website Ops",
-    subtitle: "OpenCMO Agent handles direct website operations while internal tools monitor, publish, verify, and roll back.",
+    title: "AI Native Brand Website",
+    subtitle: "Operate the AI-native brand website through a continuous agent conversation backed by real tools, verification, and rollback evidence.",
     currentSite: "Current site",
     chooseSite: "Choose a site",
     addWebsite: "Add Website",
@@ -142,11 +146,11 @@ const websiteOpsCopy = {
     fullAuto: "full auto",
     latestPublish: "Latest publish",
     noCompletedPublish: "No completed publish",
-    agentConversation: "OpenCMO Agent",
-    conversationHint: "Talk directly with OpenCMO Agent. Internal tool handoffs stay behind the scenes.",
+    agentConversation: "AI Website Agent",
+    conversationHint: "Keep one continuous website conversation. Tool calls, reviews, and verification stay traceable in the flow.",
     noConversations: "No conversations",
-    noMessages: "No OpenCMO Agent messages yet.",
-    chatPlaceholder: "Ask OpenCMO Agent to inspect, plan, or operate the site",
+    noMessages: "No AI Website Agent messages yet.",
+    chatPlaceholder: "Ask the AI Website Agent to inspect, plan, publish, edit, verify, or roll back",
     send: "Send",
     websiteLinks: "Website links",
     linkCount: "{{count}} links",
@@ -234,12 +238,31 @@ const websiteOpsCopy = {
     unknownVisits: "Unknown",
     audienceConfidence: "Confidence",
     detectedSignals: "Detected signals",
+    tabOverview: "Overview",
+    tabAgent: "AI Website Agent",
+    tabGenerate: "Generation Ops",
+    tabMonitor: "Monitoring Attribution",
+    tabRollback: "Ops & Rollback",
+    tabEvolution: "Self-evolution",
+    historyTasks: "Task history",
+    activeTasks: "Active {{count}}",
+    recentTasks: "Recent tasks",
+    pendingTasks: "Pending confirmation",
+    viewAllTasks: "View all tasks",
+    currentPolicy: "Approval reserved: direct execution now",
+    modelDefault: "Default model",
+    skillEntry: "Skills",
+    attachImage: "Upload image",
+    voiceInput: "Voice",
+    brandSpace: "Brand space",
+    emptyAgentTitle: "Start operating this website",
+    emptyAgentBody: "Ask for an inspection, an optimization idea, a publish task, or a verification follow-up.",
   },
   zh: {
     loading: "正在加载官网运营项目...",
     noProject: "未配置官网运营项目。",
-    title: "官网运营",
-    subtitle: "用户只与 OpenCMO Agent 沟通，内部工具负责官网监控、自动发文、验证和回滚。",
+    title: "AI原生品牌官网",
+    subtitle: "围绕同一个官网持续对话，AI官网智能体在背后调用真实工具完成检查、修改、验证与回滚。",
     currentSite: "当前官网",
     chooseSite: "选择官网",
     addWebsite: "添加官网",
@@ -257,11 +280,11 @@ const websiteOpsCopy = {
     fullAuto: "全自动",
     latestPublish: "最近发布",
     noCompletedPublish: "暂无已完成发布",
-    agentConversation: "OpenCMO Agent",
-    conversationHint: "直接与 OpenCMO Agent 沟通，内部工具协作不会呈现成群聊。",
+    agentConversation: "AI官网智能体",
+    conversationHint: "围绕同一官网持续追问、修改和验证；工具调用与审计结果会写回对话流。",
     noConversations: "暂无对话",
-    noMessages: "暂无 OpenCMO Agent 消息。",
-    chatPlaceholder: "让 OpenCMO Agent 检查、规划或操作官网",
+    noMessages: "暂无 AI官网智能体消息。",
+    chatPlaceholder: "让 AI官网智能体检查、规划、发布、修改、验证或回滚官网",
     send: "发送",
     websiteLinks: "官网链接",
     linkCount: "{{count}} 个链接",
@@ -349,6 +372,25 @@ const websiteOpsCopy = {
     unknownVisits: "未知",
     audienceConfidence: "置信度",
     detectedSignals: "识别信号",
+    tabOverview: "总览",
+    tabAgent: "AI官网智能体",
+    tabGenerate: "生成运营",
+    tabMonitor: "监控归因",
+    tabRollback: "运维回滚",
+    tabEvolution: "自进化建议",
+    historyTasks: "历史任务",
+    activeTasks: "进行中 {{count}}",
+    recentTasks: "最近任务",
+    pendingTasks: "待确认任务",
+    viewAllTasks: "查看全部任务",
+    currentPolicy: "审批节点已预留：当前策略为直接执行",
+    modelDefault: "默认模型",
+    skillEntry: "技能",
+    attachImage: "上传图片",
+    voiceInput: "语音",
+    brandSpace: "品牌空间",
+    emptyAgentTitle: "开始运营这个官网",
+    emptyAgentBody: "可以让智能体检查状态、生成优化建议、发布内容，或追问验证结果。",
   },
 } as const;
 
@@ -728,6 +770,8 @@ export function WebsiteOpsPage() {
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
   const [operatorMessage, setOperatorMessage] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"overview" | "agent" | "generate" | "monitor" | "rollback" | "evolution">("agent");
   const [publishTime, setPublishTime] = useState("09:00");
   const [contentDirection, setContentDirection] = useState("");
   const [contentFileName, setContentFileName] = useState("");
@@ -763,7 +807,7 @@ export function WebsiteOpsPage() {
     if (activeConversationId != null) queryClient.invalidateQueries({ queryKey: ["website-ops-messages", projectId, activeConversationId] });
   };
 
-  const chatMutation = useMutation({ mutationFn: (message: string) => sendWebsiteOpsChat(projectId as number, message, locale), onSuccess: (result) => { if (result.conversation?.id) setSelectedConversationId(result.conversation.id); setOperatorMessage(""); invalidate(); } });
+  const chatMutation = useMutation({ mutationFn: (message: string) => sendWebsiteOpsChat(projectId as number, message, locale, activeConversationId), onSuccess: (result) => { if (result.conversation?.id) setSelectedConversationId(result.conversation.id); setOperatorMessage(""); invalidate(); } });
   const rollbackMutation = useMutation({ mutationFn: (runId: number) => rollbackWebsiteOpsRun(projectId as number, runId), onSuccess: invalidate });
   const actionMutation = useMutation({ mutationFn: (action: string) => runWebsiteOpsAction(projectId as number, action, { locale }), onSuccess: invalidate });
 
@@ -781,6 +825,16 @@ export function WebsiteOpsPage() {
   const postsDuration = bridgeDuration(statusQuery.data?.posts);
   const scheduleEnabled = Boolean(scheduleJob?.enabled);
   const audienceMonitor = statusQuery.data?.audience_monitor;
+  const activeTaskCount = runs.filter((run) => run.status === "running" || run.status === "queued").length;
+  const pendingTaskCount = runs.filter((run) => run.status === "queued").length;
+  const websiteTabs = [
+    { id: "overview" as const, label: copy.tabOverview },
+    { id: "agent" as const, label: copy.tabAgent },
+    { id: "generate" as const, label: copy.tabGenerate },
+    { id: "monitor" as const, label: copy.tabMonitor },
+    { id: "rollback" as const, label: copy.tabRollback },
+    { id: "evolution" as const, label: copy.tabEvolution },
+  ];
 
   useEffect(() => {
     if (scheduleJob?.cron_expr) setPublishTime(cronToBeijingTime(scheduleJob.cron_expr));
@@ -890,6 +944,26 @@ export function WebsiteOpsPage() {
 
       {!standalone && <ProjectTabs projectId={resolvedProjectId} />}
 
+      <div className="mb-6 flex flex-col gap-3 border-b border-slate-200 md:flex-row md:items-center md:justify-between">
+        <div className="flex gap-1 overflow-x-auto pb-2">
+          {websiteTabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium ${activeTab === tab.id ? "bg-slate-950 text-white" : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"}`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <button onClick={() => setHistoryOpen(true)} className="mb-2 inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50">
+          <History size={16} /> {copy.historyTasks}
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{copyText(copy.activeTasks, { count: activeTaskCount })}</span>
+        </button>
+      </div>
+
+      {activeTab === "overview" && <>
       <section className="mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-md border border-slate-200 bg-white p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-500">Bridge</p>{bridgeOnline ? <CheckCircle2 className="text-emerald-600" size={18} /> : <XCircle className="text-rose-600" size={18} />}</div><p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(bridgeOnline ? "online" : "offline")}`}>{bridgeOnline ? "online" : "offline"}</p></div>
         <div className="rounded-md border border-slate-200 bg-white p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-500">Hermes</p><Bot size={18} className={hermesOnline ? "text-emerald-600" : "text-rose-600"} /></div><p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(hermesOnline ? "online" : "offline")}`}>{hermesOnline ? "online" : "offline"}</p></div>
@@ -898,13 +972,40 @@ export function WebsiteOpsPage() {
       </section>
 
       <AnalyticsSection copy={copy} posts={posts} runs={runs} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} latestPublished={latestPublished} />
+      </>}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
+      {activeTab === "agent" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
         <section className="min-w-0 space-y-6">
           <div className="rounded-md border border-slate-200 bg-white">
             <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 md:flex-row md:items-center md:justify-between"><div><div className="flex items-center gap-2"><MessageSquare size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.agentConversation}</h2></div><p className="mt-1 text-sm text-slate-500">{latestConversation?.summary || copy.conversationHint}</p></div><select value={activeConversationId ?? ""} onChange={(event) => setSelectedConversationId(Number(event.target.value) || null)} className="rounded-md border border-slate-200 px-3 py-2 text-sm">{conversations.length === 0 && <option value="">{copy.noConversations}</option>}{conversations.map((conversation: WebsiteOpsConversation) => <option key={conversation.id} value={conversation.id}>#{conversation.id} {conversation.status} - {conversation.title}</option>)}</select></div>
             <div className="max-h-[620px] space-y-4 overflow-y-auto bg-slate-50 px-5 py-5">{messages.length === 0 ? <div className="rounded-md border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">{copy.noMessages}</div> : messages.map((message) => <MessageBubble key={message.id} message={message} />)}</div>
-            <div className="border-t border-slate-200 p-4"><div className="flex gap-2"><input value={operatorMessage} onChange={(event) => setOperatorMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") submitChat(); }} placeholder={copy.chatPlaceholder} className="min-w-0 flex-1 rounded-md border border-slate-200 px-3 py-2 text-sm" /><button onClick={submitChat} disabled={chatMutation.isPending || !operatorMessage.trim()} className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"><Send size={16} /> {copy.send}</button></div>{chatMutation.error ? <p className="mt-2 text-sm text-rose-600">{String(chatMutation.error)}</p> : null}</div>
+            <div className="border-t border-slate-200 p-4">
+              <div className="rounded-md border border-slate-200 bg-white p-2 focus-within:border-slate-400">
+                <textarea
+                  value={operatorMessage}
+                  onChange={(event) => setOperatorMessage(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submitChat(); } }}
+                  placeholder={copy.chatPlaceholder}
+                  rows={3}
+                  className="w-full resize-none border-0 px-2 py-2 text-sm leading-6 outline-none"
+                />
+                <div className="flex flex-col gap-2 border-t border-slate-100 pt-2 md:flex-row md:items-center md:justify-between">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Bot size={14} /> {copy.agentConversation}</button>
+                    <button type="button" className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Sparkles size={14} /> {copy.modelDefault}</button>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Paperclip size={14} /> {copy.attachImage}<input type="file" accept="image/*" className="sr-only" /></label>
+                    <button type="button" className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Sparkles size={14} /> {copy.skillEntry}</button>
+                    <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"><Globe2 size={14} /> {copy.brandSpace}: {activeProject?.brand_name ?? copy.chooseSite}</span>
+                    <span className="inline-flex items-center rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-700 ring-1 ring-emerald-200">{copy.currentPolicy}</span>
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button type="button" className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50" title={copy.voiceInput}><Mic size={16} /></button>
+                    <button onClick={submitChat} disabled={chatMutation.isPending || !operatorMessage.trim()} className="inline-flex h-9 items-center gap-2 rounded-md bg-slate-950 px-4 text-sm font-medium text-white disabled:opacity-50"><Send size={16} /> {copy.send}</button>
+                  </div>
+                </div>
+              </div>
+              {chatMutation.error ? <p className="mt-2 text-sm text-rose-600">{String(chatMutation.error)}</p> : null}
+            </div>
           </div>
           <WebsiteLinkList posts={posts} copy={copy} />
         </section>
@@ -936,7 +1037,18 @@ export function WebsiteOpsPage() {
           <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><ShieldCheck size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.monitorSummary}</h2></div><p className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{monitorText}</p><p className="mt-3 text-xs text-slate-500">{copy.lastResponseTime}: {bridgeDuration(statusQuery.data?.monitor) ? `${bridgeDuration(statusQuery.data?.monitor)}ms` : "-"}</p></div>
           <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><Activity size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.runs}</h2></div><div>{runs.map((run) => <RunRow key={run.id} run={run} onRollback={(runId) => rollbackMutation.mutate(runId)} copy={copy} />)}{runs.length === 0 && <p className="py-6 text-center text-sm text-slate-500">{copy.noRuns}</p>}</div></div>
         </aside>
-      </div>
+      </div>}
+
+      {activeTab === "generate" && <div className="grid gap-6 xl:grid-cols-2">
+        <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><Globe2 size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.goalSettings}</h2></div><p className="mb-4 text-sm leading-6 text-slate-500">{copy.goalHint}</p><label className="block text-sm font-medium text-slate-700">{copy.goalSettings}<textarea value={goalBackground} onChange={(event) => setGoalBackground(event.target.value)} rows={8} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label><button onClick={() => goalMutation.mutate()} disabled={goalMutation.isPending || !goalBackground.trim()} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"><RefreshCw size={15} /> {goalMutation.isPending ? copy.savingAutomation : copy.saveGoal}</button></div>
+        <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><RefreshCw size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.automationSettings}</h2></div><p className="mb-4 text-sm leading-6 text-slate-500">{copy.automationHint}</p><label className="block text-sm font-medium text-slate-700">{copy.contentDirection}<textarea value={contentDirection} onChange={(event) => setContentDirection(event.target.value)} rows={8} placeholder={copy.contentDirectionPlaceholder} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label><button onClick={() => automationMutation.mutate()} disabled={automationMutation.isPending} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"><RefreshCw size={15} /> {automationMutation.isPending ? copy.savingAutomation : copy.saveAutomation}</button></div>
+      </div>}
+
+      {activeTab === "monitor" && <div className="space-y-6"><MonitoringDataPanel copy={copy} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} /><WebsiteLinkList posts={posts} copy={copy} /></div>}
+      {activeTab === "rollback" && <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><Activity size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.runs}</h2></div><div>{runs.map((run) => <RunRow key={run.id} run={run} onRollback={(runId) => rollbackMutation.mutate(runId)} copy={copy} />)}{runs.length === 0 && <p className="py-6 text-center text-sm text-slate-500">{copy.noRuns}</p>}</div></div>}
+      {activeTab === "evolution" && <div className="space-y-6"><OpsPipeline copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} latestPublished={latestPublished} monitorAvailable={monitorText !== "-"} hasRollback={runs.some((run) => Boolean(run.backup_ref) || run.action === "restore_backup")} /><StrategyBoard copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} posts={posts} runs={runs} /></div>}
+
+      {historyOpen && <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/30"><button className="absolute inset-0 cursor-default" aria-label={copy.cancel} onClick={() => setHistoryOpen(false)} /><aside className="relative flex h-full w-full max-w-md flex-col bg-white shadow-xl"><div className="flex items-center justify-between border-b border-slate-200 px-5 py-4"><div><h2 className="text-base font-semibold text-slate-950">{copy.historyTasks}</h2><p className="mt-1 text-sm text-slate-500">{copyText(copy.activeTasks, { count: activeTaskCount })} · {copy.pendingTasks} {pendingTaskCount}</p></div><button onClick={() => setHistoryOpen(false)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><X size={18} /></button></div><div className="flex-1 overflow-y-auto p-5"><h3 className="text-sm font-semibold text-slate-900">{copy.recentTasks}</h3><div className="mt-3 divide-y divide-slate-100">{runs.slice(0, 10).map((run) => <RunRow key={run.id} run={run} onRollback={(runId) => rollbackMutation.mutate(runId)} copy={copy} />)}{runs.length === 0 && <p className="py-6 text-center text-sm text-slate-500">{copy.noRuns}</p>}</div></div><button onClick={() => { setHistoryOpen(false); setActiveTab("evolution"); }} className="m-5 inline-flex items-center justify-center rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white">{copy.viewAllTasks}</button></aside></div>}
       {drawerOpen && <AddWebsiteDrawer copy={copy} locale={locale} onClose={() => setDrawerOpen(false)} onCreated={(id) => navigate(`/projects/${id}/website-ops`)} />}
     </div>
   );

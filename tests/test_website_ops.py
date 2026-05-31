@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from opencmo import storage
+from opencmo.storage import website_ops as website_ops_storage
 from opencmo.services import website_ops_service
 
 
@@ -252,3 +253,22 @@ def test_operator_fuzzy_update_repairs_missing_action(monkeypatch):
     assert result["actions"][0]["action"] == "publish_post"
     assert any((message.get("metadata") or {}).get("upstream") == "hermes_action_repair" for message in result["messages"])
     assert result["messages"][-1]["agent"] == "OpenCMO Website Ops Reviewer"
+
+
+
+def test_operator_message_can_continue_existing_conversation(monkeypatch):
+    project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
+
+    async def fake_passthrough(action, payload, timeout=240):
+        assert action == "hermes_oneshot"
+        return {"ok": True, "result": {"stdout": "收到，我会基于上一轮继续处理。"}}
+
+    with patch.object(website_ops_service, "execute_passthrough", new=AsyncMock(side_effect=fake_passthrough)):
+        first = run(website_ops_service.create_operator_message(project_id, "先检查官网状态"))
+        conversation_id = first["conversation"]["id"]
+        second = run(website_ops_service.create_operator_message(project_id, "继续基于刚才的结果说说", conversation_id=conversation_id))
+
+    assert second["ok"] is True
+    assert second["conversation"]["id"] == conversation_id
+    assert len([message for message in second["messages"] if message["role"] == "user"]) == 2
+    assert len(run(website_ops_storage.list_website_ops_conversations(project_id))) == 1

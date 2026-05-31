@@ -202,7 +202,7 @@ export async function runWebsiteOpsAutopilot(projectId: number, locale: Locale =
   );
 }
 
-export async function sendWebsiteOpsChat(projectId: number, message: string, locale: Locale = "zh") {
+export async function sendWebsiteOpsChat(projectId: number, message: string, locale: Locale = "zh", conversationId?: number | null) {
   return apiJson<{
     ok: boolean;
     conversation?: WebsiteOpsConversation;
@@ -211,7 +211,7 @@ export async function sendWebsiteOpsChat(projectId: number, message: string, loc
     error?: string;
   }>(
     `/projects/${projectId}/website-ops/chat`,
-    { method: "POST", body: JSON.stringify({ message, locale }) },
+    { method: "POST", body: JSON.stringify({ message, locale, conversation_id: conversationId ?? null }) },
   );
 }
 

@@ -16,8 +16,8 @@ export const zh: Partial<Record<TranslationKey, string>> = {
   "nav.dashboard": "增长控制台",
   "nav.approvals": "审批流",
   "nav.monitors": "监控",
-  "nav.aiChat": "AI 对话",
-  "nav.websiteOps": "官网运营",
+  "nav.aiChat": "AI 工作台",
+  "nav.websiteOps": "AI原生官网",
   "nav.projects": "项目",
 
   // Auth
@@ -1949,7 +1949,7 @@ export const zh: Partial<Record<TranslationKey, string>> = {
   "blogGen.scores.structure": "结构",
   "blogGen.scores.framework": "框架",
   "project.content": "内容",
-  "project.websiteOps": "官网运营",
+  "project.websiteOps": "AI原生官网",
   "content.draftsTitle": "已生成的草稿",
   "content.draftsSubtitle": "宣传博客 pipeline 生成的草稿。在「审批流」中审核发布。",
   "content.noDrafts": "暂无博客草稿。使用上方生成器创建首篇宣传文章。",

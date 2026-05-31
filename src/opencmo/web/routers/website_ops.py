@@ -148,9 +148,11 @@ async def api_v1_website_ops_chat(project_id: int, request: Request):
     body = await request.json()
     message = str(body.get("message") or "").strip()
     locale = str(body.get("locale") or "zh").strip().lower()
+    raw_conversation_id = body.get("conversation_id")
+    conversation_id = int(raw_conversation_id) if raw_conversation_id not in (None, "") else None
     if not message:
         return JSONResponse({"error": "message is required"}, status_code=400)
-    result = await website_ops_service.create_operator_message(project_id, message, locale=locale)
+    result = await website_ops_service.create_operator_message(project_id, message, locale=locale, conversation_id=conversation_id)
     return JSONResponse(result, status_code=200 if result.get("ok") else 400)
 
 
