@@ -119,3 +119,42 @@ def test_operator_message_is_direct_opencmo_agent_conversation(monkeypatch):
     assert result["messages"][1]["agent"] == "OpenCMO Agent"
     assert result["messages"][1]["metadata"]["channel"] == "direct_operator"
     assert "Do not frame this as an agent group chat" in captured["prompt"]
+
+
+def test_operator_update_claim_without_action_is_failed(monkeypatch):
+    project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
+
+    async def fake_passthrough(action, payload, timeout=240):
+        assert action == "hermes_oneshot"
+        return {"ok": True, "result": {"stdout": '全部完成，搜索结果已无"瘦子模型屋"。'}}
+
+    with patch.object(website_ops_service, "execute_passthrough", new=AsyncMock(side_effect=fake_passthrough)):
+        result = run(website_ops_service.create_operator_message(project_id, "把官网页面提到的，瘦子模型屋改成泉哥说AI"))
+
+    assert result["ok"] is False
+    assert result["conversation"]["status"] == "failed"
+    assert result["conversation"]["summary"] == "官网更新未验证"
+    assert result["messages"][-1]["agent"] == "OpenCMO Website Ops Reviewer"
+    assert "不能确认官网已更新" in result["messages"][-1]["content"]
+
+
+def test_execute_action_fails_run_when_update_review_fails(monkeypatch):
+    monkeypatch.setenv("OPENCMO_WEBSITE_OPS_ENABLED", "1")
+    project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
+
+    def fake_request_bridge(action, payload, request_id, timeout=240):
+        assert action == "publish_post"
+        return {"ok": True, "checks": {"bridge": "ok"}, "result": {"stdout": "published"}}
+
+    async def fake_review(project_id_arg, action, payload, bridge_result, operator_request="", locale="zh"):
+        assert project_id_arg == project_id
+        assert action == "publish_post"
+        return {"ok": False, "summary": "发布后证据不足", "checks": [{"name": "slug_visible_after_update", "ok": False}]}
+
+    with patch.object(website_ops_service, "_request_bridge", side_effect=fake_request_bridge), \
+         patch.object(website_ops_service, "review_website_update", new=AsyncMock(side_effect=fake_review)):
+        result = run(website_ops_service.execute_action(project_id, "publish_post", {"slug": "missing-post"}, source="manual"))
+
+    assert result["ok"] is False
+    assert result["run"]["status"] == "failed"
+    assert result["run"]["checks"]["review"]["summary"] == "发布后证据不足"

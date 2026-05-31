@@ -156,6 +156,8 @@ ALLOWED_ACTIONS = {
     "hermes_oneshot",
 }
 
+UPDATE_ACTIONS = {"publish_post", "edit_post", "delete_post", "restore_backup", "upload_image"}
+
 
 def _enabled() -> bool:
     return os.environ.get("OPENCMO_WEBSITE_OPS_ENABLED", "0") == "1"
@@ -339,7 +341,134 @@ def _slugify(value: str) -> str:
     return base[:80] or f"website-ops-{date.today().isoformat()}"
 
 
-async def execute_action(project_id: int, action: str, payload: dict, source: str = "manual") -> dict:
+def _plain_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except Exception:
+        return str(value)
+
+
+def _extract_replacement_expectations(operator_request: str, payload: dict | None = None) -> list[dict]:
+    payload = payload or {}
+    expectations: list[dict] = []
+    pairs = [
+        (payload.get("old_text"), payload.get("new_text")),
+        (payload.get("from"), payload.get("to")),
+        (payload.get("search"), payload.get("replace")),
+        (payload.get("before"), payload.get("after")),
+    ]
+    for old, new in pairs:
+        old_text = str(old or "").strip()
+        new_text = str(new or "").strip()
+        if old_text and new_text:
+            expectations.append({"old": old_text, "new": new_text, "source": "payload"})
+
+    request = str(operator_request or "")
+    patterns = [
+        r"把(.{1,80}?)(?:改成|改为|换成|替换成)(.{1,80})(?:$|[。；;，,\n])",
+        r"将(.{1,80}?)(?:改成|改为|换成|替换成)(.{1,80})(?:$|[。；;，,\n])",
+        r"(.{1,80}?)(?:替换为|替换成)(.{1,80})(?:$|[。；;，,\n])",
+    ]
+    for pattern in patterns:
+        for match in re.finditer(pattern, request):
+            old_text = match.group(1).strip().strip("'\"`《》“”‘’")
+            new_text = match.group(2).strip().strip("'\"`《》“”‘’")
+            if old_text and new_text and old_text != new_text:
+                expectations.append({"old": old_text, "new": new_text, "source": "operator_request"})
+    deduped = []
+    seen = set()
+    for item in expectations:
+        key = (item["old"], item["new"])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
+
+
+def _looks_like_website_update_request(message: str) -> bool:
+    lowered = str(message or "").lower()
+    update_tokens = ["改", "替换", "更新", "发布", "删除", "新增", "上传", "上线", "修复", "改成", "改为", "change", "replace", "update", "publish", "delete", "upload", "fix"]
+    website_tokens = ["官网", "页面", "网站", "html", "llms", "post", "文章", "blog", "website", "page"]
+    return any(token in lowered for token in update_tokens) and any(token in lowered for token in website_tokens)
+
+
+def _extract_action_requests(text: str) -> list[dict]:
+    parsed = _json_from_text(text)
+    candidates: list[Any] = []
+    if isinstance(parsed.get("actions"), list):
+        candidates.extend(parsed.get("actions") or [])
+    if parsed.get("action"):
+        candidates.append(parsed)
+    requests: list[dict] = []
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        action = str(item.get("action") or "").strip()
+        payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        if action:
+            requests.append({"action": action, "payload": payload})
+    return requests
+
+
+def _review_evidence_text(items: list[dict]) -> str:
+    chunks = []
+    for item in items:
+        chunks.append(f"## {item.get('action')} ok={item.get('ok')}\n{_plain_text(item.get('stdout') or item.get('raw') or item)}")
+    return "\n\n".join(chunks)
+
+
+async def review_website_update(project_id: int, action: str, payload: dict, bridge_result: dict | None, *, operator_request: str = "", locale: str = "zh") -> dict:
+    if action not in UPDATE_ACTIONS:
+        return {"ok": True, "skipped": True, "reason": "not_website_update_action"}
+    evidence: list[dict] = []
+    for probe_action, probe_payload, probe_timeout in [("health_check", {}, 35), ("list_posts", {}, 60), ("monitor_report", {}, 90)]:
+        probe = await execute_passthrough(probe_action, probe_payload, timeout=probe_timeout)
+        evidence.append({"action": probe_action, "ok": bool(probe.get("ok")) if isinstance(probe, dict) else False, "stdout": _bridge_stdout(probe) if isinstance(probe, dict) else None, "raw": probe})
+    evidence_text = _review_evidence_text(evidence + [{"action": "bridge_result", "ok": bool(bridge_result.get("ok")) if isinstance(bridge_result, dict) else False, "raw": bridge_result}])
+    checks: list[dict] = []
+    bridge_ok = bool(bridge_result.get("ok")) if isinstance(bridge_result, dict) else False
+    checks.append({"name": "bridge_action_ok", "ok": bridge_ok, "detail": "Website bridge reported update action success." if bridge_ok else "Website bridge did not report success."})
+    slug = str(payload.get("slug") or payload.get("post_slug") or "").strip()
+    if slug and action in {"publish_post", "edit_post"}:
+        checks.append({"name": "slug_visible_after_update", "ok": slug in evidence_text, "detail": f"slug={slug}"})
+    if slug and action == "delete_post":
+        checks.append({"name": "slug_absent_after_delete", "ok": slug not in evidence_text, "detail": f"slug={slug}"})
+    for item in _extract_replacement_expectations(operator_request, payload):
+        old_present = item["old"] in evidence_text
+        new_present = item["new"] in evidence_text
+        checks.append({"name": "replacement_visible_after_update", "ok": new_present and not old_present, "detail": f"old={item['old']} old_present={old_present}; new={item['new']} new_present={new_present}"})
+    deterministic_ok = all(item["ok"] for item in checks) if checks else bridge_ok
+    reviewer_prompt = f"""
+You are OpenCMO Website Ops Reviewer. Audit whether the website update was actually completed using only the evidence below.
+
+Operator request:
+{operator_request or '-'}
+
+Action: {action}
+Payload JSON:
+{json.dumps(payload, ensure_ascii=False, indent=2)}
+
+Deterministic checks:
+{json.dumps(checks, ensure_ascii=False, indent=2)}
+
+Evidence:
+{evidence_text[:12000]}
+
+Return compact JSON only: {{"ok": true|false, "summary": "...", "missing": ["..."]}}. If evidence does not prove completion, ok must be false.
+""".strip()
+    reviewer = await execute_passthrough("hermes_oneshot", {"prompt": reviewer_prompt, "timeout": 120}, timeout=150)
+    reviewer_json = _json_from_text(_text_from_bridge(reviewer))
+    reviewer_ok = bool(reviewer_json.get("ok")) if reviewer_json else False
+    ok = bool(deterministic_ok and reviewer_ok)
+    summary = str(reviewer_json.get("summary") or "").strip() if reviewer_json else "Reviewer did not return structured JSON."
+    if not summary:
+        summary = "官网更新已通过审查。" if ok and locale == "zh" else "Website update review completed."
+    return {"ok": ok, "agent": "OpenCMO Website Ops Reviewer", "deterministic_ok": deterministic_ok, "reviewer_ok": reviewer_ok, "summary": summary, "missing": reviewer_json.get("missing", []) if isinstance(reviewer_json.get("missing"), list) else [], "checks": checks, "evidence": evidence, "reviewer": reviewer}
+
+
+async def execute_action(project_id: int, action: str, payload: dict, source: str = "manual", operator_request: str = "") -> dict:
     if not _enabled():
         return {"ok": False, "error": "Website Ops is disabled."}
     if not _allowed(action):
@@ -353,17 +482,24 @@ async def execute_action(project_id: int, action: str, payload: dict, source: st
     request_id = str(uuid.uuid4())
     result = await asyncio.to_thread(_request_bridge, action, payload, request_id)
     checks = result.get("checks") if isinstance(result, dict) else {}
+    checks = checks if isinstance(checks, dict) else {}
     ok = bool(isinstance(result, dict) and result.get("ok"))
+    review = None
+    if ok and action in UPDATE_ACTIONS:
+        review = await review_website_update(project_id, action, payload, result, operator_request=operator_request)
+        checks["review"] = review
+        ok = bool(review.get("ok"))
     backup_ref = _extract_backup_ref(result) if isinstance(result, dict) else ""
+    error = "" if ok else str(result.get("error") if isinstance(result, dict) and result.get("error") else (review or result))
     updated = await website_ops_storage.update_website_ops_run(
         run["id"],
         status="completed" if ok else "failed",
         result=result if isinstance(result, dict) else {"raw": result},
-        checks=checks if isinstance(checks, dict) else {},
+        checks=checks,
         backup_ref=backup_ref,
-        error="" if ok else str(result.get("error") if isinstance(result, dict) else result),
+        error=error,
     )
-    return {"ok": ok, "run": updated, "bridge": result}
+    return {"ok": ok, "run": updated, "bridge": result, "review": review}
 
 
 async def rollback_run(project_id: int, run_id: int) -> dict:
@@ -726,22 +862,80 @@ Respond in English as OpenCMO Agent. Be concise and operational. If a website-cl
 """.strip()
     hermes = await execute_passthrough("hermes_oneshot", {"prompt": prompt, "timeout": 120}, timeout=150)
     hermes_text = _text_from_bridge(hermes)
+    hermes_ok = bool(hermes.get("ok")) if isinstance(hermes, dict) else False
     await website_ops_storage.add_website_ops_message(
         conversation_id,
         project_id,
         role="assistant",
         agent="OpenCMO Agent",
         content=hermes_text or "OpenCMO Agent returned no text.",
-        metadata={"ok": bool(hermes.get("ok")) if isinstance(hermes, dict) else False, "channel": "direct_operator", "upstream": "hermes_oneshot"},
+        metadata={"ok": hermes_ok, "channel": "direct_operator", "upstream": "hermes_oneshot"},
     )
+
+    action_requests = _extract_action_requests(hermes_text)
+    action_results = []
+    for item in action_requests:
+        action = item["action"]
+        payload = item["payload"]
+        result = await execute_action(project_id, action, payload, source="direct_operator", operator_request=message)
+        review = result.get("review") if isinstance(result, dict) else None
+        action_results.append({"action": action, "payload": payload, "result": result})
+        run_id = result.get("run", {}).get("id") if isinstance(result.get("run"), dict) else None
+        await website_ops_storage.add_website_ops_message(
+            conversation_id,
+            project_id,
+            role="tool",
+            agent="Executor",
+            run_id=run_id,
+            content=("官网动作已执行并进入审查。" if locale == "zh" else "Website action executed and reviewed.") if result.get("ok") else ("官网动作执行或审查失败。" if locale == "zh" else "Website action execution or review failed."),
+            metadata={"action": action, "payload": payload, "result": result},
+        )
+        if review is not None:
+            await website_ops_storage.add_website_ops_message(
+                conversation_id,
+                project_id,
+                role="assistant",
+                agent="OpenCMO Website Ops Reviewer",
+                run_id=run_id,
+                content=str(review.get("summary") or ("审查未通过。" if locale == "zh" else "Review failed.")),
+                metadata={"review": review},
+            )
+
+    requested_update = _looks_like_website_update_request(message)
+    if requested_update and hermes_ok and not action_requests:
+        review = {
+            "ok": False,
+            "agent": "OpenCMO Website Ops Reviewer",
+            "summary": "未检测到可执行 website-cli action，也没有执行后证据；不能确认官网已更新。",
+            "missing": ["executable_action", "post_update_evidence"],
+        }
+        await website_ops_storage.add_website_ops_message(
+            conversation_id,
+            project_id,
+            role="assistant",
+            agent="OpenCMO Website Ops Reviewer",
+            content=review["summary"] if locale == "zh" else "No executable website-cli action or post-update evidence was found; the website update is not verified.",
+            metadata={"review": review, "channel": "direct_operator"},
+        )
+        final_ok = False
+        summary = "官网更新未验证" if locale == "zh" else "Website update not verified"
+    else:
+        actions_ok = all(item["result"].get("ok") for item in action_results) if action_results else True
+        final_ok = bool(hermes_ok and actions_ok)
+        if action_results:
+            summary = ("官网动作已执行并通过审查" if final_ok else "官网动作审查失败") if locale == "zh" else ("Website actions executed and reviewed" if final_ok else "Website action review failed")
+        else:
+            summary = ("OpenCMO Agent 已回复" if locale == "zh" else "OpenCMO Agent answered") if hermes_ok else ("OpenCMO Agent 请求失败" if locale == "zh" else "OpenCMO Agent request failed")
+
     await website_ops_storage.update_website_ops_conversation(
         conversation_id,
-        status="completed" if hermes.get("ok") else "failed",
-        summary=("OpenCMO Agent 已回复" if locale == "zh" else "OpenCMO Agent answered") if hermes.get("ok") else ("OpenCMO Agent 请求失败" if locale == "zh" else "OpenCMO Agent request failed"),
+        status="completed" if final_ok else "failed",
+        summary=summary,
     )
     return {
-        "ok": bool(hermes.get("ok")),
+        "ok": final_ok,
         "conversation": await website_ops_storage.get_website_ops_conversation(conversation_id),
         "messages": await website_ops_storage.list_website_ops_messages(conversation_id),
         "hermes": hermes,
+        "actions": action_results,
     }
