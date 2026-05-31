@@ -209,3 +209,46 @@ def test_delete_review_ignores_backup_snapshot_slug(monkeypatch):
 
     assert result["ok"] is True
     assert result["deterministic_ok"] is True
+
+
+
+def test_operator_fuzzy_update_repairs_missing_action(monkeypatch):
+    project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
+    calls = []
+
+    async def fake_passthrough(action, payload, timeout=240):
+        assert action == "hermes_oneshot"
+        calls.append(payload.get("prompt", ""))
+        if len(calls) == 1:
+            return {"ok": True, "result": {"stdout": "可以，已帮你安排一条官网运营小更新。"}}
+        return {
+            "ok": True,
+            "result": {
+                "stdout": (
+                    '{"actions":[{"action":"publish_post","payload":'
+                    '{"title":"聊天框模糊需求测试","slug":"fuzzy-chat-test",'
+                    '"summary":"测试","content":"测试内容","status":"published","author":"OpenCMO"}}]}'
+                )
+            },
+        }
+
+    async def fake_execute_action(project_id_arg, action, payload, source="manual", operator_request=""):
+        assert project_id_arg == project_id
+        assert action == "publish_post"
+        assert payload["slug"] == "fuzzy-chat-test"
+        assert source == "direct_operator"
+        return {
+            "ok": True,
+            "run": {"id": 123, "status": "completed"},
+            "review": {"ok": True, "agent": "OpenCMO Website Ops Reviewer", "summary": "verified"},
+        }
+
+    with patch.object(website_ops_service, "execute_passthrough", new=AsyncMock(side_effect=fake_passthrough)), \
+         patch.object(website_ops_service, "execute_action", new=AsyncMock(side_effect=fake_execute_action)):
+        result = run(website_ops_service.create_operator_message(project_id, "官网能不能顺手发一条运营小更新，能发就发"))
+
+    assert result["ok"] is True
+    assert result["conversation"]["status"] == "completed"
+    assert result["actions"][0]["action"] == "publish_post"
+    assert any((message.get("metadata") or {}).get("upstream") == "hermes_action_repair" for message in result["messages"])
+    assert result["messages"][-1]["agent"] == "OpenCMO Website Ops Reviewer"
