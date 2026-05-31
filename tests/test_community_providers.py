@@ -1289,6 +1289,30 @@ def test_scan_community_uses_external_fallback_for_stub_platforms(monkeypatch):
     assert envelope["hits"][0]["intent_type"] in {"direct_mention", "opportunity"}
 
 
+
+
+def test_scan_community_includes_domestic_stub_fallback_queries():
+    import json
+
+    from opencmo.tools.community import _scan_community_impl
+
+    async def fake_external_platform(provider_name, specs):
+        return [], []
+
+    with patch("opencmo.tools.community.PROVIDER_REGISTRY", [XiaoHongShuProvider(), WeChatProvider(), DouyinProvider()]):
+        with patch("opencmo.tools.community._search_external_platform", new=AsyncMock(side_effect=fake_external_platform)):
+            raw = asyncio.run(_scan_community_impl("OpenCMO", "AI 搜索品牌监控", locale="zh"))
+
+    envelope = json.loads(raw)
+    queries_by_platform = {
+        platform: [item["query"] for item in envelope["suggested_queries"] if item["platform"] == platform]
+        for platform in ("xiaohongshu", "wechat", "douyin")
+    }
+    assert any("site:xiaohongshu.com" in query for query in queries_by_platform["xiaohongshu"])
+    assert any("site:mp.weixin.qq.com" in query for query in queries_by_platform["wechat"])
+    assert any("site:douyin.com" in query for query in queries_by_platform["douyin"])
+
+
 def test_trim_scan_result_caps_provider_errors_before_hits(monkeypatch):
     from opencmo.tools import community
     from opencmo.tools.community import _trim_scan_result

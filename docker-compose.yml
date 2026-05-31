@@ -1,15 +1,14 @@
 services:
   opencmo:
+    container_name: opencmo
     build: .
-    ports:
-      - "127.0.0.1:8080:8080"
+    network_mode: host
     volumes:
-      - opencmo_data:/data
+      - ./data:/data
     env_file:
       - .env
+    environment:
+      OPENCMO_WEB_HOST: 0.0.0.0
+      OPENCMO_WEB_PORT: 8081
+    command: ["uvicorn", "opencmo.web.app:app", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
-    extra_hosts:
-      -  host.docker.internal:${OPENCMO_WEBSITE_OPS_HOST_GATEWAY:-host-gateway}
-
-volumes:
-  opencmo_data:

@@ -146,7 +146,7 @@ def has_valid_same_origin(request: Request) -> bool:
 async def attach_request_context(request: Request) -> dict | None:
     token = request.cookies.get(storage.SESSION_COOKIE_NAME, "")
     context = await storage.get_session_context(token)
-    if context is None and is_login_bypass_enabled():
+    if context is None and is_login_bypass_enabled() and not is_session_auth_enforced():
         context = await get_bypass_session_context()
     request.state.current_user = context["user"] if context else None
     request.state.current_account = context["account"] if context else None

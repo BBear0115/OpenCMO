@@ -82,3 +82,40 @@ def test_upsert_schedule_creates_daily_website_ops_job(monkeypatch):
     assert result["job"]["cron_expr"] == "0 1 * * *"
     assert result["job"]["enabled"] is True
     sync_job_record.assert_called_once()
+
+
+
+def test_classify_website_ops_audience_splits_human_agent_and_crawler():
+    monitor = {
+        "ok": True,
+        "result": {
+            "stdout": "12 total refs (8 external, 2 noise). 5 genuine clicks. 3 suspicious filtered. Latest: ChatGPT referral, Claude agent, Googlebot crawler, Chrome browser."
+        },
+    }
+
+    result = website_ops_service.classify_website_ops_audience(monitor)
+
+    assert result["ok"] is True
+    assert result["confidence"] == "high"
+    assert result["human"]["count"] == 5
+    assert result["agent"]["count"] >= 2
+    assert result["crawler"]["count"] >= 3
+    assert "genuine_clicks=5" in result["signals"]
+
+
+def test_operator_message_is_direct_opencmo_agent_conversation(monkeypatch):
+    project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
+    captured = {}
+
+    async def fake_passthrough(action, payload, timeout=240):
+        captured["prompt"] = payload.get("prompt", "")
+        return {"ok": True, "result": {"stdout": "我是 OpenCMO Agent，已收到你的官网运营要求。"}}
+
+    with patch.object(website_ops_service, "execute_passthrough", new=AsyncMock(side_effect=fake_passthrough)):
+        result = run(website_ops_service.create_operator_message(project_id, "只和 OpenCMO Agent 沟通"))
+
+    assert result["ok"] is True
+    assert result["messages"][0]["agent"] == "User"
+    assert result["messages"][1]["agent"] == "OpenCMO Agent"
+    assert result["messages"][1]["metadata"]["channel"] == "direct_operator"
+    assert "Do not frame this as an agent group chat" in captured["prompt"]

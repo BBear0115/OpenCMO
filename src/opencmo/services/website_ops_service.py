@@ -14,7 +14,7 @@ from opencmo import storage
 from opencmo.storage import website_ops as website_ops_storage
 
 
-DEFAULT_WEBSITE_OPS_GOAL_BACKGROUND = "OpenCMO Website Ops turns a customer website into a GEO growth asset: hosted, monitored, updated, attributable, and optimized through content, crawler signals, AI references, website visits, and WeCom leads."
+DEFAULT_WEBSITE_OPS_GOAL_BACKGROUND = "OpenCMO Website Ops turns a customer website into a GEO growth asset: hosted, monitored, updated, attributable, and optimized through content, crawler signals, AI references, website visits, and WeCom leads. Current iteration goals: users communicate only with the OpenCMO Agent, and monitoring separates human, AI agent, and crawler traffic where signals allow."
 
 
 def _split_lines_or_commas(value: object) -> list[str]:
@@ -32,7 +32,7 @@ def _default_goal(project: dict) -> dict:
         "project_id": int(project["id"]),
         "background": DEFAULT_WEBSITE_OPS_GOAL_BACKGROUND,
         "business_intro": project.get("category") or "",
-        "target_keywords": ["GEO", "SEO", "OpenCMO", "官网运营", "AI 引用监控"],
+        "target_keywords": ["GEO", "SEO", "OpenCMO", "官网运营", "AI 引用监控", "人类访问识别", "Agent 访问识别", "爬虫识别"],
         "service_regions": ["中国", "海外"],
         "core_pages": [item for item in [base, f"{base}/llms.txt" if base else "", f"{base}/faq" if base else "", f"{base}/cases" if base else ""] if item],
         "updated_source": "default",
@@ -256,6 +256,64 @@ def _text_from_bridge(result: dict | None) -> str:
         return json.dumps(stdout, ensure_ascii=False, indent=2)
     return ""
 
+def _regex_count(text: str, pattern: str) -> int:
+    return len(re.findall(pattern, text, flags=re.I))
+
+
+def _extract_int(text: str, pattern: str) -> int | None:
+    match = re.search(pattern, text, flags=re.I)
+    return int(match.group(1)) if match else None
+
+
+def classify_website_ops_audience(monitor: dict | str | None) -> dict:
+    if isinstance(monitor, dict):
+        text = _text_from_bridge(monitor)
+        if not text:
+            text = json.dumps(monitor, ensure_ascii=False)
+    else:
+        text = str(monitor or "")
+    lowered = text.lower()
+    total_refs = _extract_int(text, r"(\d+)\s+total refs") or _extract_int(text, r"总引用来源数\s*\|\s*(\d+)")
+    genuine_clicks = _extract_int(text, r"(\d+)\s+genuine clicks") or _extract_int(text, r"真实外部命中\s*\|\s*(\d+)")
+    suspicious = _extract_int(text, r"(\d+)\s+suspicious filtered") or _extract_int(text, r"安全扫描命中\s*\|\s*(\d+)")
+    browser_hits = _regex_count(lowered, r"\b(chrome|safari|firefox|edge|mozilla|iphone|android|mobile)\b")
+    agent_hits = _regex_count(lowered, r"\b(chatgpt|openai|claude|anthropic|perplexity|gemini|copilot|google-extended|gptbot|ccbot|ai2bot|bytespider|facebookexternalhit|meta-externalagent)\b")
+    crawler_hits = _regex_count(lowered, r"\b(bot|spider|crawl|crawler|slurp|bingbot|googlebot|baiduspider|yandex|duckduckbot|semrush|ahrefs|mj12bot|uptimerobot)\b")
+    if "安全扫描/探测流量" in text or "安全扫描过滤" in text:
+        crawler_hits = max(crawler_hits, 1)
+    human_count = genuine_clicks if genuine_clicks is not None else browser_hits
+    agent_count = agent_hits
+    crawler_count = max(crawler_hits, suspicious or 0)
+    known = human_count + agent_count + crawler_count
+    unknown_count = max((total_refs or 0) - known, 0) if total_refs is not None else 0
+    confidence = "low"
+    if any(value is not None for value in (total_refs, genuine_clicks, suspicious)) or agent_hits or crawler_hits:
+        confidence = "medium"
+    if total_refs is not None and (genuine_clicks is not None or suspicious is not None):
+        confidence = "high"
+    signals = []
+    if genuine_clicks is not None:
+        signals.append(f"genuine_clicks={genuine_clicks}")
+    if suspicious is not None:
+        signals.append(f"suspicious_filtered={suspicious}")
+    if agent_hits:
+        signals.append(f"agent_tokens={agent_hits}")
+    if crawler_hits:
+        signals.append(f"crawler_tokens={crawler_hits}")
+    if browser_hits:
+        signals.append(f"browser_tokens={browser_hits}")
+    return {
+        "ok": bool(text.strip()),
+        "confidence": confidence,
+        "summary": "Classified from monitor text using referrer counts, browser user-agent tokens, AI-agent tokens, and crawler/bot tokens.",
+        "human": {"count": human_count, "label": "human", "signals": [item for item in signals if item.startswith(("genuine", "browser"))]},
+        "agent": {"count": agent_count, "label": "agent", "signals": [item for item in signals if item.startswith("agent")]},
+        "crawler": {"count": crawler_count, "label": "crawler", "signals": [item for item in signals if item.startswith(("crawler", "suspicious"))]},
+        "unknown": {"count": unknown_count, "label": "unknown", "signals": []},
+        "signals": signals,
+    }
+
+
 
 def _json_from_text(text: str) -> dict:
     text = text.strip()
@@ -337,7 +395,10 @@ async def status(project_id: int) -> dict:
     )
     posts = await execute_passthrough("list_posts", {}, timeout=60)
     monitor = await execute_passthrough("monitor_summary", {}, timeout=60)
+    monitor_report = await execute_passthrough("monitor_report", {}, timeout=90)
     schedule = await get_schedule(project_id)
+    audience_source = monitor_report if isinstance(monitor_report, dict) and monitor_report.get("ok") else monitor
+    audience_monitor = classify_website_ops_audience(audience_source)
     return {
         "ok": bool(bridge.get("ok")),
         "bridge": bridge,
@@ -346,6 +407,8 @@ async def status(project_id: int) -> dict:
         "conversations": conversations,
         "posts": posts,
         "monitor": monitor,
+        "monitor_report": monitor_report,
+        "audience_monitor": audience_monitor,
         "schedule": schedule,
         "goal": goal_result.get("goal") if isinstance(goal_result, dict) else None,
         "autopilot": {
@@ -628,33 +691,38 @@ async def create_operator_message(project_id: int, message: str, locale: str = "
         return {"ok": False, "error": "Project not found."}
     conversation = await website_ops_storage.create_website_ops_conversation(
         project_id,
-        f"Operator request {date.today().isoformat()}",
-        "人工官网运营对话" if locale == "zh" else "Manual Website Ops conversation",
+        f"OpenCMO Agent request {date.today().isoformat()}",
+        "用户与 OpenCMO Agent 直连对话" if locale == "zh" else "Direct OpenCMO Agent conversation",
     )
     conversation_id = int(conversation["id"])
     await website_ops_storage.add_website_ops_message(
         conversation_id,
         project_id,
         role="user",
-        agent="Operator",
+        agent="User",
         content=message,
+        metadata={"channel": "direct_operator"},
     )
+    goal = (await get_goal(project_id)).get("goal")
+    target_site = os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com")
     prompt = f"""
-You are Hermes working with OpenCMO Website Ops for {os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com")}.
-{_format_goal_for_prompt((await get_goal(project_id)).get("goal"))}
+You are OpenCMO Agent, the single user-facing website operations assistant for {target_site}.
+The user only talks with OpenCMO Agent. Do not frame this as an agent group chat, do not introduce Hermes as a separate participant, and do not expose internal handoffs.
+{_format_goal_for_prompt(goal)}
 
-{_format_goal_for_prompt((await get_goal(project_id)).get("goal"))}
-
-The operator asks:
+User request:
 {message}
 
-Respond in Chinese. Give a concise operational answer. If an action should be run, name the website-cli action and payload in JSON.
+Respond in Chinese as OpenCMO Agent. Be concise and operational. If a website-cli action should run, name the action and payload in JSON.
 """.strip() if locale == "zh" else f"""
-You are Hermes working with OpenCMO Website Ops for {os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com")}.
-The operator asks:
+You are OpenCMO Agent, the single user-facing website operations assistant for {target_site}.
+The user only talks with OpenCMO Agent. Do not frame this as an agent group chat, do not introduce Hermes as a separate participant, and do not expose internal handoffs.
+{_format_goal_for_prompt(goal)}
+
+User request:
 {message}
 
-Respond in English. Give a concise operational answer. If an action should be run, name the website-cli action and payload in JSON.
+Respond in English as OpenCMO Agent. Be concise and operational. If a website-cli action should run, name the action and payload in JSON.
 """.strip()
     hermes = await execute_passthrough("hermes_oneshot", {"prompt": prompt, "timeout": 120}, timeout=150)
     hermes_text = _text_from_bridge(hermes)
@@ -662,14 +730,14 @@ Respond in English. Give a concise operational answer. If an action should be ru
         conversation_id,
         project_id,
         role="assistant",
-        agent="Hermes",
-        content=hermes_text or "Hermes returned no text.",
-        metadata={"ok": bool(hermes.get("ok")) if isinstance(hermes, dict) else False},
+        agent="OpenCMO Agent",
+        content=hermes_text or "OpenCMO Agent returned no text.",
+        metadata={"ok": bool(hermes.get("ok")) if isinstance(hermes, dict) else False, "channel": "direct_operator", "upstream": "hermes_oneshot"},
     )
     await website_ops_storage.update_website_ops_conversation(
         conversation_id,
         status="completed" if hermes.get("ok") else "failed",
-        summary=("已回复运营请求" if locale == "zh" else "Operator request answered") if hermes.get("ok") else ("Hermes 请求失败" if locale == "zh" else "Hermes request failed"),
+        summary=("OpenCMO Agent 已回复" if locale == "zh" else "OpenCMO Agent answered") if hermes.get("ok") else ("OpenCMO Agent 请求失败" if locale == "zh" else "OpenCMO Agent request failed"),
     )
     return {
         "ok": bool(hermes.get("ok")),

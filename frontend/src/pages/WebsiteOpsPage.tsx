@@ -35,6 +35,7 @@ import {
   sendWebsiteOpsChat,
   updateWebsiteOpsGoal,
   updateWebsiteOpsSchedule,
+  type WebsiteOpsAudienceMonitor,
   type WebsiteOpsConversation,
   type WebsiteOpsMessage,
   type WebsiteOpsRun,
@@ -123,7 +124,7 @@ const websiteOpsCopy = {
     loading: "Loading Website Ops project...",
     noProject: "No Website Ops project is configured.",
     title: "Website Ops",
-    subtitle: "Hermes and the Website Agent coordinate website monitoring, publishing, verification, and rollback.",
+    subtitle: "OpenCMO Agent handles direct website operations while internal tools monitor, publish, verify, and roll back.",
     currentSite: "Current site",
     chooseSite: "Choose a site",
     addWebsite: "Add Website",
@@ -141,11 +142,11 @@ const websiteOpsCopy = {
     fullAuto: "full auto",
     latestPublish: "Latest publish",
     noCompletedPublish: "No completed publish",
-    agentConversation: "Agent conversation",
-    conversationHint: "Set automation details or send an operator note to start a conversation.",
+    agentConversation: "OpenCMO Agent",
+    conversationHint: "Talk directly with OpenCMO Agent. Internal tool handoffs stay behind the scenes.",
     noConversations: "No conversations",
-    noMessages: "No agent messages yet.",
-    chatPlaceholder: "Ask Hermes to inspect, plan, or operate the site",
+    noMessages: "No OpenCMO Agent messages yet.",
+    chatPlaceholder: "Ask OpenCMO Agent to inspect, plan, or operate the site",
     send: "Send",
     websiteLinks: "Website links",
     linkCount: "{{count}} links",
@@ -192,14 +193,14 @@ const websiteOpsCopy = {
     rollback: "Rollback",
     noBackup: "No backup",
     analyticsTitle: "Monitoring & Ops overview",
-    analyticsSubtitle: "Signals from the website bridge, runs, schedule, monitor summary, and publishing history.",
+    analyticsSubtitle: "Signals from the website bridge, runs, schedule, monitor summary, audience split, and publishing history.",
     healthOverview: "Health overview",
     runOutcome: "Run outcomes",
     responseTime: "Response time",
     contentOps: "Content operations",
     opsPipeline: "Operating pipeline",
     strategyBoard: "Strategy board",
-    monitorData: "Monitor data",
+    monitorData: "Audience monitor",
     referrers: "Refs",
     genuineClicks: "Genuine clicks",
     suspiciousFiltered: "Suspicious filtered",
@@ -226,12 +227,19 @@ const websiteOpsCopy = {
     verifyStage: "Verify",
     rollbackStage: "Rollback",
     noChartData: "No chart data yet.",
+    audienceSplit: "Audience split",
+    humanVisits: "Human",
+    agentVisits: "Agent",
+    crawlerVisits: "Crawler",
+    unknownVisits: "Unknown",
+    audienceConfidence: "Confidence",
+    detectedSignals: "Detected signals",
   },
   zh: {
     loading: "正在加载官网运营项目...",
     noProject: "未配置官网运营项目。",
     title: "官网运营",
-    subtitle: "Hermes 与 Website Agent 协作处理官网监控、自动发文、验证和回滚。",
+    subtitle: "用户只与 OpenCMO Agent 沟通，内部工具负责官网监控、自动发文、验证和回滚。",
     currentSite: "当前官网",
     chooseSite: "选择官网",
     addWebsite: "添加官网",
@@ -249,11 +257,11 @@ const websiteOpsCopy = {
     fullAuto: "全自动",
     latestPublish: "最近发布",
     noCompletedPublish: "暂无已完成发布",
-    agentConversation: "Agent 对话",
-    conversationHint: "设置自动化内容，或发送运营备注来开始对话。",
+    agentConversation: "OpenCMO Agent",
+    conversationHint: "直接与 OpenCMO Agent 沟通，内部工具协作不会呈现成群聊。",
     noConversations: "暂无对话",
-    noMessages: "暂无 Agent 消息。",
-    chatPlaceholder: "让 Hermes 检查、规划或操作官网",
+    noMessages: "暂无 OpenCMO Agent 消息。",
+    chatPlaceholder: "让 OpenCMO Agent 检查、规划或操作官网",
     send: "发送",
     websiteLinks: "官网链接",
     linkCount: "{{count}} 个链接",
@@ -300,14 +308,14 @@ const websiteOpsCopy = {
     rollback: "回滚",
     noBackup: "无备份",
     analyticsTitle: "监控与运营总览",
-    analyticsSubtitle: "基于官网桥接、运行记录、排程、监控摘要和发布历史生成。",
+    analyticsSubtitle: "基于官网桥接、运行记录、排程、监控摘要、人/Agent/爬虫分类和发布历史生成。",
     healthOverview: "健康总览",
     runOutcome: "运行结果",
     responseTime: "响应耗时",
     contentOps: "内容运营",
     opsPipeline: "运营流程",
     strategyBoard: "策略看板",
-    monitorData: "监控数据",
+    monitorData: "访问监控",
     referrers: "来源数",
     genuineClicks: "真实点击",
     suspiciousFiltered: "已过滤可疑",
@@ -334,6 +342,13 @@ const websiteOpsCopy = {
     verifyStage: "验证",
     rollbackStage: "回滚",
     noChartData: "暂无图表数据。",
+    audienceSplit: "访问者分类",
+    humanVisits: "人类",
+    agentVisits: "Agent",
+    crawlerVisits: "爬虫",
+    unknownVisits: "未知",
+    audienceConfidence: "置信度",
+    detectedSignals: "识别信号",
   },
 } as const;
 
@@ -346,6 +361,7 @@ function copyText(template: string, values: Record<string, string | number>) {
 function MessageBubble({ message }: { message: WebsiteOpsMessage }) {
   const isTool = message.role === "tool";
   const isUser = message.role === "user";
+  const displayAgent = message.metadata?.channel === "direct_operator" && !isUser ? "OpenCMO Agent" : message.agent;
   return (
     <div className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}>
       {!isUser && (
@@ -355,7 +371,7 @@ function MessageBubble({ message }: { message: WebsiteOpsMessage }) {
       )}
       <div className={`max-w-[82%] rounded-md border px-4 py-3 text-sm ${isUser ? "border-slate-900 bg-slate-950 text-white" : "border-slate-200 bg-white text-slate-800"}`}>
         <div className={`mb-1 flex items-center justify-between gap-3 text-xs ${isUser ? "text-slate-300" : "text-slate-500"}`}>
-          <span>{message.agent}</span>
+          <span>{isUser && message.agent === "User" ? "You" : displayAgent}</span>
           <span>{message.created_at}</span>
         </div>
         <p className="whitespace-pre-wrap break-words leading-6">{message.content}</p>
@@ -613,23 +629,32 @@ function StrategyBoard({ copy, bridgeOnline, hermesOnline, scheduleEnabled, post
   );
 }
 
-function MonitoringDataPanel({ copy, monitorText, monitorDuration, postsDuration }: { copy: WebsiteOpsCopy; monitorText: string; monitorDuration?: number; postsDuration?: number }) {
+function MonitoringDataPanel({ copy, monitorText, monitorDuration, postsDuration, audienceMonitor }: { copy: WebsiteOpsCopy; monitorText: string; monitorDuration?: number; postsDuration?: number; audienceMonitor?: WebsiteOpsAudienceMonitor }) {
   const referrer = parseReferrerMonitor(monitorText);
+  const signalText = audienceMonitor?.signals?.length ? audienceMonitor.signals.join(" / ") : referrer.latest ?? "-";
   return (
     <div className="rounded-md border border-slate-200 bg-white p-5">
-      <h2 className="text-base font-semibold text-slate-950">{copy.monitorData}</h2>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold text-slate-950">{copy.monitorData}</h2>
+        <span className="rounded-full bg-slate-50 px-2 py-1 text-xs text-slate-600 ring-1 ring-slate-200">{copy.audienceConfidence}: {audienceMonitor?.confidence ?? "-"}</span>
+      </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <MiniMetric label={copy.humanVisits} value={audienceMonitor?.human?.count ?? referrer.genuineClicks ?? "-"} tone={audienceMonitor?.human?.count ? "emerald" : "slate"} />
+        <MiniMetric label={copy.agentVisits} value={audienceMonitor?.agent?.count ?? "-"} tone={audienceMonitor?.agent?.count ? "emerald" : "slate"} />
+        <MiniMetric label={copy.crawlerVisits} value={audienceMonitor?.crawler?.count ?? referrer.suspicious ?? "-"} tone={audienceMonitor?.crawler?.count ? "amber" : "slate"} />
+        <MiniMetric label={copy.unknownVisits} value={audienceMonitor?.unknown?.count ?? "-"} />
+      </div>
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <MiniMetric label={copy.referrers} value={referrer.totalRefs ?? "-"} />
         <MiniMetric label={copy.genuineClicks} value={referrer.genuineClicks ?? "-"} tone={referrer.genuineClicks ? "emerald" : "slate"} />
-        <MiniMetric label={copy.suspiciousFiltered} value={referrer.suspicious ?? "-"} tone={referrer.suspicious ? "amber" : "slate"} />
         <MiniMetric label={copy.responseTime} value={monitorDuration ? `${monitorDuration}ms` : postsDuration ? `${postsDuration}ms` : "-"} />
       </div>
-      <p className="mt-3 text-xs text-slate-500">{copy.latestSignal}: {referrer.latest ?? "-"}</p>
+      <p className="mt-3 text-xs text-slate-500">{copy.detectedSignals}: {signalText}</p>
     </div>
   );
 }
 
-function AnalyticsSection({ copy, posts, runs, monitorText, monitorDuration, postsDuration, bridgeOnline, hermesOnline, scheduleEnabled, latestPublished }: { copy: WebsiteOpsCopy; posts: Array<Record<string, unknown>>; runs: WebsiteOpsRun[]; monitorText: string; monitorDuration?: number; postsDuration?: number; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; latestPublished?: WebsiteOpsRun }) {
+function AnalyticsSection({ copy, posts, runs, monitorText, monitorDuration, postsDuration, audienceMonitor, bridgeOnline, hermesOnline, scheduleEnabled, latestPublished }: { copy: WebsiteOpsCopy; posts: Array<Record<string, unknown>>; runs: WebsiteOpsRun[]; monitorText: string; monitorDuration?: number; postsDuration?: number; audienceMonitor?: WebsiteOpsAudienceMonitor; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; latestPublished?: WebsiteOpsRun }) {
   const monitorAvailable = monitorText !== "-";
   return (
     <section className="mb-6 space-y-6">
@@ -640,7 +665,7 @@ function AnalyticsSection({ copy, posts, runs, monitorText, monitorDuration, pos
       <HealthOverview copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} monitorAvailable={monitorAvailable} />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
         <RunOutcomeChart copy={copy} runs={runs} />
-        <MonitoringDataPanel copy={copy} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} />
+        <MonitoringDataPanel copy={copy} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} />
       </div>
       <ContentOpsPanel copy={copy} posts={posts} runs={runs} latestPublished={latestPublished} />
       <OpsPipeline copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} latestPublished={latestPublished} monitorAvailable={monitorAvailable} hasRollback={runs.some((run) => Boolean(run.backup_ref) || run.action === "restore_backup")} />
@@ -755,6 +780,7 @@ export function WebsiteOpsPage() {
   const monitorDuration = bridgeDuration(statusQuery.data?.monitor);
   const postsDuration = bridgeDuration(statusQuery.data?.posts);
   const scheduleEnabled = Boolean(scheduleJob?.enabled);
+  const audienceMonitor = statusQuery.data?.audience_monitor;
 
   useEffect(() => {
     if (scheduleJob?.cron_expr) setPublishTime(cronToBeijingTime(scheduleJob.cron_expr));
@@ -871,7 +897,7 @@ export function WebsiteOpsPage() {
         <div className="rounded-md border border-slate-200 bg-white p-4"><p className="text-xs font-medium text-slate-500">{copy.latestPublish}</p><p className="mt-3 truncate text-sm font-medium text-slate-900">{latestPublished ? asText(latestPublished.payload?.slug) : copy.noCompletedPublish}</p><p className="mt-1 text-xs text-slate-500">{latestPublished?.created_at ?? "-"}</p></div>
       </section>
 
-      <AnalyticsSection copy={copy} posts={posts} runs={runs} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} latestPublished={latestPublished} />
+      <AnalyticsSection copy={copy} posts={posts} runs={runs} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} latestPublished={latestPublished} />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
         <section className="min-w-0 space-y-6">

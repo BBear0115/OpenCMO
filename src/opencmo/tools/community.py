@@ -39,6 +39,22 @@ _STUB_QUERIES: dict[str, list[dict]] = {
         {"query": '"{brand}" review OR alternative OR vs', "reason": "stub — no unified API"},
         {"query": "best {category} tools {current_year}", "reason": "stub — category discovery"},
     ],
+    "xueqiu": [
+        {"query": '"{brand}" site:xueqiu.com', "reason": "requires XUEQIU_COOKIE for native API; use external search fallback"},
+        {"query": "{category} site:xueqiu.com", "reason": "external search fallback for Xueqiu category monitoring"},
+    ],
+    "xiaohongshu": [
+        {"query": '"{brand}" site:xiaohongshu.com', "reason": "requires XIAOHONGSHU_MCP_URL for native scan; use external search fallback"},
+        {"query": "{category} site:xiaohongshu.com", "reason": "external search fallback for Xiaohongshu category monitoring"},
+    ],
+    "wechat": [
+        {"query": '"{brand}" site:mp.weixin.qq.com', "reason": "requires browser automation for native WeChat search; use external search fallback"},
+        {"query": "{category} site:mp.weixin.qq.com", "reason": "external search fallback for WeChat Official Accounts"},
+    ],
+    "douyin": [
+        {"query": '"{brand}" site:douyin.com', "reason": "requires DOUYIN_MCP_URL for native scan; use external search fallback"},
+        {"query": "{category} site:douyin.com", "reason": "external search fallback for Douyin category monitoring"},
+    ],
 }
 
 _EXTERNAL_SEARCH_DOMAINS: dict[str, list[str]] = {

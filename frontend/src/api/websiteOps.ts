@@ -51,6 +51,23 @@ export interface WebsiteOpsGoal {
   updated_at: string | null;
 }
 
+export interface WebsiteOpsAudienceBucket {
+  count: number;
+  label: "human" | "agent" | "crawler" | "unknown";
+  signals: string[];
+}
+
+export interface WebsiteOpsAudienceMonitor {
+  ok: boolean;
+  confidence: "low" | "medium" | "high";
+  summary: string;
+  human: WebsiteOpsAudienceBucket;
+  agent: WebsiteOpsAudienceBucket;
+  crawler: WebsiteOpsAudienceBucket;
+  unknown: WebsiteOpsAudienceBucket;
+  signals: string[];
+}
+
 export interface WebsiteOpsStatus {
   ok: boolean;
   bridge: Record<string, unknown>;
@@ -59,6 +76,7 @@ export interface WebsiteOpsStatus {
   conversations: WebsiteOpsConversation[];
   posts: Record<string, unknown>;
   monitor: Record<string, unknown>;
+  audience_monitor?: WebsiteOpsAudienceMonitor;
   schedule?: WebsiteOpsScheduleResponse;
   goal?: WebsiteOpsGoal | null;
   autopilot: {
