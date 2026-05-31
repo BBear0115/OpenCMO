@@ -245,6 +245,29 @@ def _bridge_stdout(result: dict | None) -> Any:
     return bridge_result.get("stdout")
 
 
+def _live_url_from_bridge_result(bridge_result: dict | None) -> str:
+    stdout = _bridge_stdout(bridge_result)
+    if isinstance(stdout, dict):
+        return str(stdout.get("live_url") or "").strip()
+    return ""
+
+
+def _probe_public_url(url: str, timeout: int = 12) -> dict:
+    if not url:
+        return {"ok": False, "error": "missing_url"}
+    req = urllib.request.Request(url, headers={"User-Agent": "OpenCMO Website Ops Reviewer/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read(2048)
+            status = int(getattr(resp, "status", 0) or resp.getcode() or 0)
+            final_url = str(getattr(resp, "url", url) or url)
+            return {"ok": 200 <= status < 400, "url": url, "final_url": final_url, "status": status, "sample_bytes": len(body)}
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "url": url, "status": int(exc.code), "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "url": url, "error": str(exc)}
+
+
 def _text_from_bridge(result: dict | None) -> str:
     stdout = _bridge_stdout(result)
     if isinstance(stdout, str):
@@ -435,6 +458,11 @@ async def review_website_update(project_id: int, action: str, payload: dict, bri
     if action not in UPDATE_ACTIONS:
         return {"ok": True, "skipped": True, "reason": "not_website_update_action"}
     evidence: list[dict] = []
+    public_probe: dict | None = None
+    live_url = _live_url_from_bridge_result(bridge_result)
+    if live_url and action in {"publish_post", "edit_post"}:
+        public_probe = await asyncio.to_thread(_probe_public_url, live_url)
+        evidence.append({"action": "public_url_check", "ok": bool(public_probe.get("ok")), "stdout": public_probe, "raw": public_probe})
     for probe_action, probe_payload, probe_timeout in [("health_check", {}, 35), ("list_posts", {}, 60), ("monitor_report", {}, 90)]:
         probe = await execute_passthrough(probe_action, probe_payload, timeout=probe_timeout)
         evidence.append({"action": probe_action, "ok": bool(probe.get("ok")) if isinstance(probe, dict) else False, "stdout": _bridge_stdout(probe) if isinstance(probe, dict) else None, "raw": probe})
@@ -447,6 +475,9 @@ async def review_website_update(project_id: int, action: str, payload: dict, bri
     slug = str(payload.get("slug") or payload.get("post_slug") or "").strip()
     if slug and action in {"publish_post", "edit_post"}:
         checks.append({"name": "slug_visible_after_update", "ok": slug in evidence_text, "detail": f"slug={slug}"})
+    if live_url and action in {"publish_post", "edit_post"}:
+        status = public_probe.get("status") if isinstance(public_probe, dict) else None
+        checks.append({"name": "public_url_reachable", "ok": bool(public_probe and public_probe.get("ok")), "detail": f"url={live_url} status={status}"})
     if slug and action == "delete_post":
         checks.append({"name": "slug_absent_after_delete", "ok": slug not in current_evidence_text, "detail": f"slug={slug}"})
     for item in _extract_replacement_expectations(operator_request, payload):
