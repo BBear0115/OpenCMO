@@ -173,3 +173,38 @@ def test_operator_status_check_with_negative_update_wording_is_allowed(monkeypat
     assert result["ok"] is True
     assert result["conversation"]["status"] == "completed"
     assert all(message["agent"] != "OpenCMO Website Ops Reviewer" for message in result["messages"])
+
+
+
+def test_delete_review_ignores_backup_snapshot_slug(monkeypatch):
+    project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
+
+    async def fake_passthrough(action, payload, timeout=240):
+        if action == "health_check":
+            return {"ok": True, "result": {"stdout": {"live_dir_exists": True}}}
+        if action == "list_posts":
+            return {"ok": True, "result": {"stdout": {"entries": ["index.html", "opencmo-posts/"]}}}
+        if action == "monitor_report":
+            return {"ok": True, "result": {"stdout": {"safe_boundary": True}}}
+        if action == "hermes_oneshot":
+            prompt = payload.get("prompt", "")
+            assert '\"name\": \"slug_absent_after_delete\"' in prompt
+            assert '\"ok\": true' in prompt
+            return {"ok": True, "result": {"stdout": '{"ok": true, "summary": "deleted", "missing": []}'}}
+        raise AssertionError(f"unexpected action: {action}")
+
+    bridge_result = {
+        "ok": True,
+        "result": {
+            "stdout": {
+                "deleted": ["/www/wwwroot/xuquan-ai/_opencmo_ops/posts/smoke.md"],
+                "backup_dir": "/www/wwwroot/xuquan-ai/_opencmo_ops/snapshots/20260531-before-delete/posts/smoke.md",
+            }
+        },
+    }
+
+    with patch.object(website_ops_service, "execute_passthrough", new=AsyncMock(side_effect=fake_passthrough)):
+        result = run(website_ops_service.review_website_update(project_id, "delete_post", {"slug": "smoke"}, bridge_result, operator_request="删除测试文章"))
+
+    assert result["ok"] is True
+    assert result["deterministic_ok"] is True

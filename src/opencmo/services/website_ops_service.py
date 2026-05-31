@@ -434,6 +434,7 @@ async def review_website_update(project_id: int, action: str, payload: dict, bri
     for probe_action, probe_payload, probe_timeout in [("health_check", {}, 35), ("list_posts", {}, 60), ("monitor_report", {}, 90)]:
         probe = await execute_passthrough(probe_action, probe_payload, timeout=probe_timeout)
         evidence.append({"action": probe_action, "ok": bool(probe.get("ok")) if isinstance(probe, dict) else False, "stdout": _bridge_stdout(probe) if isinstance(probe, dict) else None, "raw": probe})
+    current_evidence_text = _review_evidence_text(evidence)
     evidence_text = _review_evidence_text(evidence + [{"action": "bridge_result", "ok": bool(bridge_result.get("ok")) if isinstance(bridge_result, dict) else False, "raw": bridge_result}])
     checks: list[dict] = []
     bridge_ok = bool(bridge_result.get("ok")) if isinstance(bridge_result, dict) else False
@@ -442,10 +443,10 @@ async def review_website_update(project_id: int, action: str, payload: dict, bri
     if slug and action in {"publish_post", "edit_post"}:
         checks.append({"name": "slug_visible_after_update", "ok": slug in evidence_text, "detail": f"slug={slug}"})
     if slug and action == "delete_post":
-        checks.append({"name": "slug_absent_after_delete", "ok": slug not in evidence_text, "detail": f"slug={slug}"})
+        checks.append({"name": "slug_absent_after_delete", "ok": slug not in current_evidence_text, "detail": f"slug={slug}"})
     for item in _extract_replacement_expectations(operator_request, payload):
-        old_present = item["old"] in evidence_text
-        new_present = item["new"] in evidence_text
+        old_present = item["old"] in current_evidence_text
+        new_present = item["new"] in current_evidence_text
         checks.append({"name": "replacement_visible_after_update", "ok": new_present and not old_present, "detail": f"old={item['old']} old_present={old_present}; new={item['new']} new_present={new_present}"})
     deterministic_ok = all(item["ok"] for item in checks) if checks else bridge_ok
     reviewer_prompt = f"""
