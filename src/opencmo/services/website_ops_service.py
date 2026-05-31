@@ -427,6 +427,10 @@ def _review_evidence_text(items: list[dict]) -> str:
     return "\n\n".join(chunks)
 
 
+def _without_snapshot_lines(text: str) -> str:
+    return "\n".join(line for line in str(text or "").splitlines() if "_opencmo_ops/snapshots/" not in line)
+
+
 async def review_website_update(project_id: int, action: str, payload: dict, bridge_result: dict | None, *, operator_request: str = "", locale: str = "zh") -> dict:
     if action not in UPDATE_ACTIONS:
         return {"ok": True, "skipped": True, "reason": "not_website_update_action"}
@@ -434,8 +438,9 @@ async def review_website_update(project_id: int, action: str, payload: dict, bri
     for probe_action, probe_payload, probe_timeout in [("health_check", {}, 35), ("list_posts", {}, 60), ("monitor_report", {}, 90)]:
         probe = await execute_passthrough(probe_action, probe_payload, timeout=probe_timeout)
         evidence.append({"action": probe_action, "ok": bool(probe.get("ok")) if isinstance(probe, dict) else False, "stdout": _bridge_stdout(probe) if isinstance(probe, dict) else None, "raw": probe})
-    current_evidence_text = _review_evidence_text(evidence)
+    current_evidence_text = _without_snapshot_lines(_review_evidence_text(evidence))
     evidence_text = _review_evidence_text(evidence + [{"action": "bridge_result", "ok": bool(bridge_result.get("ok")) if isinstance(bridge_result, dict) else False, "raw": bridge_result}])
+    reviewer_evidence_text = current_evidence_text if action == "delete_post" else evidence_text
     checks: list[dict] = []
     bridge_ok = bool(bridge_result.get("ok")) if isinstance(bridge_result, dict) else False
     checks.append({"name": "bridge_action_ok", "ok": bridge_ok, "detail": "Website bridge reported update action success." if bridge_ok else "Website bridge did not report success."})
@@ -463,8 +468,9 @@ Deterministic checks:
 {json.dumps(checks, ensure_ascii=False, indent=2)}
 
 Evidence:
-{evidence_text[:12000]}
+{reviewer_evidence_text[:12000]}
 
+For delete_post, ignore backup/snapshot paths and treat a true slug_absent_after_delete deterministic check as proof the current site no longer contains the slug.
 Return compact JSON only: {{"ok": true|false, "summary": "...", "missing": ["..."]}}. If evidence does not prove completion, ok must be false.
 """.strip()
     reviewer = await execute_passthrough("hermes_oneshot", {"prompt": reviewer_prompt, "timeout": 120}, timeout=150)

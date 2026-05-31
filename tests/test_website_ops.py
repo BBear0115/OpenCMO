@@ -190,6 +190,7 @@ def test_delete_review_ignores_backup_snapshot_slug(monkeypatch):
             prompt = payload.get("prompt", "")
             assert '\"name\": \"slug_absent_after_delete\"' in prompt
             assert '\"ok\": true' in prompt
+            assert "_opencmo_ops/snapshots/" not in prompt
             return {"ok": True, "result": {"stdout": '{"ok": true, "summary": "deleted", "missing": []}'}}
         raise AssertionError(f"unexpected action: {action}")
 
