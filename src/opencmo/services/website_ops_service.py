@@ -389,6 +389,14 @@ def _extract_replacement_expectations(operator_request: str, payload: dict | Non
 
 def _looks_like_website_update_request(message: str) -> bool:
     lowered = str(message or "").lower()
+    negative_patterns = [
+        r"不要.{0,16}(执行|更新|修改|改|发布|删除|上传|上线)",
+        r"不(?:要)?执行.{0,12}(官网|网站|页面).{0,12}(更新|修改|改|发布|删除|上传|上线)",
+        r"(只|仅).{0,8}(回复|回答|说明|检查|查看)",
+        r"do not.{0,40}(update|change|publish|delete|upload|modify)",
+    ]
+    if any(re.search(pattern, lowered, flags=re.I) for pattern in negative_patterns):
+        return False
     update_tokens = ["改", "替换", "更新", "发布", "删除", "新增", "上传", "上线", "修复", "改成", "改为", "change", "replace", "update", "publish", "delete", "upload", "fix"]
     website_tokens = ["官网", "页面", "网站", "html", "llms", "post", "文章", "blog", "website", "page"]
     return any(token in lowered for token in update_tokens) and any(token in lowered for token in website_tokens)

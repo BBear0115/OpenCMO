@@ -158,3 +158,18 @@ def test_execute_action_fails_run_when_update_review_fails(monkeypatch):
     assert result["ok"] is False
     assert result["run"]["status"] == "failed"
     assert result["run"]["checks"]["review"]["summary"] == "发布后证据不足"
+
+
+def test_operator_status_check_with_negative_update_wording_is_allowed(monkeypatch):
+    project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
+
+    async def fake_passthrough(action, payload, timeout=240):
+        assert action == "hermes_oneshot"
+        return {"ok": True, "result": {"stdout": "官网运营健康状态正常，未执行任何更新。"}}
+
+    with patch.object(website_ops_service, "execute_passthrough", new=AsyncMock(side_effect=fake_passthrough)):
+        result = run(website_ops_service.create_operator_message(project_id, "请只回复官网运营健康状态，不要执行任何官网更新。"))
+
+    assert result["ok"] is True
+    assert result["conversation"]["status"] == "completed"
+    assert all(message["agent"] != "OpenCMO Website Ops Reviewer" for message in result["messages"])
