@@ -161,6 +161,24 @@ def test_default_project_prefers_configured_project(monkeypatch):
     assert result["target_site"] == "zhangxiaojiang.com"
 
 
+def test_default_project_falls_back_to_current_account_when_configured_project_is_hidden(monkeypatch):
+    run(_seed_test_account(1101))
+    run(_seed_test_account(1102))
+    configured_project_id = run(storage.ensure_project("Zhang Xiaojiang", "https://zhangxiaojiang.me", "portfolio", account_id=1101))
+    account_project_id = run(storage.ensure_project("Xu Quan", "https://xuquan-ai.com", "saas", account_id=1102))
+    run(storage.ensure_project("Xu Quan GEO", "https://xuquan-ai.com", "marketing", account_id=1102))
+    run(storage.ensure_project("Other Customer", "https://www.sanhuagroup.com/", "infra", account_id=1102))
+    monkeypatch.setenv("OPENCMO_WEBSITE_OPS_PROJECT_ID", str(configured_project_id))
+    monkeypatch.setenv("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.me")
+
+    result = run(website_ops_service.default_project(account_id=1102))
+
+    assert result["ok"] is True
+    assert result["project_id"] == account_project_id
+    assert result["project"]["account_id"] == 1102
+    assert result["project"]["url"] == "https://xuquan-ai.com"
+
+
 def test_upsert_schedule_creates_daily_website_ops_job(monkeypatch):
     project_id = run(storage.ensure_project("Website", "https://zhangxiaojiang.com", "portfolio"))
     sync_job_record = Mock(return_value=True)

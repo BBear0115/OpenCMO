@@ -801,6 +801,30 @@ def _payload_from_hermes(text: str, monitor_text: str) -> tuple[dict, str]:
     return payload, str(parsed.get("operator_note") or "OpenCMO Agent generated a publish-ready operations update.").strip()
 
 
+def _normalize_project_site(url: str | None) -> str:
+    value = str(url or "").lower().strip()
+    value = value.removeprefix("https://").removeprefix("http://")
+    value = value.removeprefix("www.").rstrip("/")
+    return value.split("/", 1)[0]
+
+
+def _preferred_account_project(projects: list[dict]) -> dict | None:
+    site_counts: dict[str, int] = {}
+    for project in projects:
+        site = _normalize_project_site(project.get("url"))
+        if site:
+            site_counts[site] = site_counts.get(site, 0) + 1
+    if not site_counts:
+        return None
+
+    dominant_site, dominant_count = max(site_counts.items(), key=lambda item: (item[1], item[0]))
+    if dominant_count < 2:
+        return None
+
+    matches = [project for project in projects if _normalize_project_site(project.get("url")) == dominant_site]
+    return min(matches, key=lambda project: int(project["id"])) if matches else None
+
+
 async def default_project(account_id: int | None = None) -> dict:
     configured_project_id = os.environ.get("OPENCMO_WEBSITE_OPS_PROJECT_ID", "").strip()
     if configured_project_id:
@@ -816,14 +840,14 @@ async def default_project(account_id: int | None = None) -> dict:
                 "target_site": os.environ.get("OPENCMO_WEBSITE_OPS_SITE", project.get("url") or ""),
                 "project": project,
             }
-        return {"ok": False, "error": "Configured Website Ops project is not visible."}
+        # The configured project is a global default. If the current account cannot
+        # see it, keep resolving inside that account instead of leaking or failing.
 
     target_site = os.environ.get("OPENCMO_WEBSITE_OPS_SITE", "zhangxiaojiang.com").lower()
-    normalized_target = target_site.removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
+    normalized_target = _normalize_project_site(target_site)
     projects = await storage.list_projects(account_id=account_id)
     for project in projects:
-        url = str(project.get("url") or "").lower()
-        normalized_url = url.removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
+        normalized_url = _normalize_project_site(project.get("url"))
         if normalized_target and normalized_target in normalized_url:
             return {
                 "ok": True,
@@ -831,6 +855,15 @@ async def default_project(account_id: int | None = None) -> dict:
                 "target_site": target_site,
                 "project": project,
             }
+
+    preferred_project = _preferred_account_project(projects)
+    if preferred_project:
+        return {
+            "ok": True,
+            "project_id": int(preferred_project["id"]),
+            "target_site": preferred_project.get("url") or target_site,
+            "project": preferred_project,
+        }
 
     if projects:
         project = projects[0]
