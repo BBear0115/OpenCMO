@@ -49,19 +49,23 @@ def _require_payload_fields(payload: dict, *fields: str) -> None:
 
 
 async def _preview_approval_payload(approval_type: str, payload: dict) -> tuple[str, dict]:
-    from opencmo.tools import publishers
-
     if approval_type == "reddit_post":
+        from opencmo.tools import publishers
+
         _require_payload_fields(payload, "subreddit", "title", "body")
         result = await publishers.publish_reddit_post_impl(
             payload["subreddit"], payload["title"], payload["body"], dry_run=True,
         )
     elif approval_type == "reddit_reply":
+        from opencmo.tools import publishers
+
         _require_payload_fields(payload, "parent_id", "body")
         result = await publishers.publish_reddit_reply_impl(
             payload["parent_id"], payload["body"], dry_run=True,
         )
     elif approval_type == "twitter_post":
+        from opencmo.tools import publishers
+
         _require_payload_fields(payload, "text")
         result = await publishers.publish_tweet_impl(payload["text"], dry_run=True)
     elif approval_type == "website_post":
@@ -96,22 +100,29 @@ async def _preview_approval_payload(approval_type: str, payload: dict) -> tuple[
 
 
 async def _execute_approval_payload(approval_type: str, payload: dict) -> dict:
-    from opencmo.tools import publishers
-
     if approval_type == "reddit_post":
+        from opencmo.tools import publishers
+
         return await publishers.publish_reddit_post_impl(
             payload["subreddit"], payload["title"], payload["body"], dry_run=False,
         )
     if approval_type == "reddit_reply":
+        from opencmo.tools import publishers
+
         return await publishers.publish_reddit_reply_impl(
             payload["parent_id"], payload["body"], dry_run=False,
         )
     if approval_type == "twitter_post":
+        from opencmo.tools import publishers
+
         return await publishers.publish_tweet_impl(payload["text"], dry_run=False)
     if approval_type == "website_post":
         from opencmo.services import website_ops_service
 
-        project_id = int(payload.get("project_id") or 0)
+        try:
+            project_id = int(payload.get("project_id") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "website_post payload requires numeric project_id."}
         if project_id <= 0:
             return {"ok": False, "error": "website_post payload requires project_id."}
         publish_payload = {key: value for key, value in payload.items() if key != "project_id"}
@@ -122,6 +133,8 @@ async def _execute_approval_payload(approval_type: str, payload: dict) -> dict:
             source="approval",
         )
     if approval_type in ("blog_post", "reddit_comment"):
+        from opencmo.tools import publishers
+
         # Internal draft — store as campaign artifact, no external publish needed
         return await publishers.save_blog_draft_impl(payload)
     return {"ok": False, "error": f"Unsupported approval_type: {approval_type}"}

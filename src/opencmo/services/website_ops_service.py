@@ -218,7 +218,7 @@ async def bridge_health() -> dict:
 
 async def hermes_health() -> dict:
     if not _enabled() or not _allowed("hermes_health"):
-        return {"ok": False, "enabled": False, "error": "Hermes bridge action is disabled."}
+        return {"ok": False, "enabled": False, "error": "Website operations bridge action is disabled."}
     result = await execute_passthrough("hermes_health", {}, timeout=35)
     return {
         "ok": bool(result.get("ok")),
@@ -228,6 +228,110 @@ async def hermes_health() -> dict:
         "error": result.get("error") if isinstance(result, dict) else None,
     }
 
+
+
+def _content_ref_from_payload(action: str, payload: dict) -> str:
+    for key in ("slug", "post_slug", "path", "url", "page", "content_ref"):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            return value
+    return action
+
+
+def _content_title_from_payload(payload: dict) -> str:
+    for key in ("title", "summary", "headline"):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+async def _record_update_attribution(project_id: int, run: dict, action: str, payload: dict, source: str, result: dict | None) -> None:
+    if action not in UPDATE_ACTIONS:
+        return
+    content_ref = _content_ref_from_payload(action, payload)
+    title = _content_title_from_payload(payload)
+    metadata = {"action": action, "payload": payload, "bridge_ok": bool(result.get("ok")) if isinstance(result, dict) else False}
+    await website_ops_storage.record_content_version(
+        project_id,
+        run_id=run.get("id"),
+        content_type="llms_txt" if "llms" in content_ref.lower() else ("article" if action == "publish_post" else "page"),
+        content_ref=content_ref,
+        title=title,
+        update_source=source,
+        metadata=metadata,
+    )
+    await website_ops_storage.record_attribution_event(
+        project_id,
+        run_id=run.get("id"),
+        event_type="content_update",
+        source=source,
+        target=content_ref,
+        content_ref=content_ref,
+        channel="website_ops",
+        metadata=metadata,
+    )
+
+
+def _events_summary(events: list[dict]) -> dict:
+    counts: dict[str, int] = {}
+    channels: dict[str, int] = {}
+    for event in events:
+        event_type = str(event.get("event_type") or "unknown")
+        channel = str(event.get("channel") or event.get("source") or "unknown")
+        counts[event_type] = counts.get(event_type, 0) + 1
+        channels[channel] = channels.get(channel, 0) + 1
+    return {"counts": counts, "channels": channels}
+
+
+def build_attribution_chain(goal: dict | None, runs: list[dict], audience_monitor: dict, content_versions: list[dict], events: list[dict]) -> dict:
+    latest_content = content_versions[0] if content_versions else None
+    latest_lead = next((event for event in events if event.get("event_type") == "wecom_lead"), None)
+    latest_reference = next((event for event in events if event.get("event_type") in {"ai_reference", "crawler_visit", "website_visit"}), None)
+    update_count = len([run for run in runs if run.get("action") in UPDATE_ACTIONS and run.get("status") == "completed"])
+    event_summary = _events_summary(events)
+    crawler_count = int(((audience_monitor or {}).get("crawler") or {}).get("count") or event_summary["counts"].get("crawler_visit", 0) or 0)
+    agent_count = int(((audience_monitor or {}).get("agent") or {}).get("count") or event_summary["counts"].get("ai_reference", 0) or 0)
+    human_count = int(((audience_monitor or {}).get("human") or {}).get("count") or event_summary["counts"].get("website_visit", 0) or 0)
+    lead_count = int(event_summary["counts"].get("wecom_lead", 0))
+    missing = []
+    if not goal:
+        missing.append("website_goal")
+    if not content_versions:
+        missing.append("content_versions")
+    if crawler_count <= 0 and agent_count <= 0:
+        missing.append("ai_crawler_or_reference")
+    if human_count <= 0:
+        missing.append("website_visits")
+    if lead_count <= 0:
+        missing.append("wecom_leads")
+    recommendations = []
+    if "content_versions" in missing:
+        recommendations.append("Publish or update one FAQ, case, service page, or llms.txt entry so attribution has a content source.")
+    if "ai_crawler_or_reference" in missing:
+        recommendations.append("Enable crawler/referrer logging and keep llms.txt plus FAQ pages discoverable.")
+    if "wecom_leads" in missing:
+        recommendations.append("Add a WeCom QR/form entry with source page and channel parameters.")
+    if not recommendations:
+        recommendations.append("Review page/channel contribution and use the strongest source for the next website update.")
+    return {
+        "ok": True,
+        "summary": {
+            "content_updates": update_count,
+            "content_versions": len(content_versions),
+            "ai_crawler_or_reference": crawler_count + agent_count,
+            "website_visits": human_count,
+            "wecom_leads": lead_count,
+        },
+        "latest_content": latest_content,
+        "latest_reference": latest_reference,
+        "latest_lead": latest_lead,
+        "events": events[:12],
+        "content_versions": content_versions[:8],
+        "missing": missing,
+        "recommendations": recommendations,
+        "loop": "content_update -> ai_crawler/reference -> website_visit -> wecom_lead",
+    }
 
 def _extract_backup_ref(result: dict) -> str:
     stdout = result.get("result", {}).get("stdout", {})
@@ -473,11 +577,23 @@ async def review_website_update(project_id: int, action: str, payload: dict, bri
     bridge_ok = bool(bridge_result.get("ok")) if isinstance(bridge_result, dict) else False
     checks.append({"name": "bridge_action_ok", "ok": bridge_ok, "detail": "Website bridge reported update action success." if bridge_ok else "Website bridge did not report success."})
     slug = str(payload.get("slug") or payload.get("post_slug") or "").strip()
+    if action in {"publish_post", "edit_post"}:
+        checks.append({
+            "name": "content_locator_present",
+            "ok": bool(slug or live_url),
+            "detail": f"slug={slug or chr(45)} url={live_url or chr(45)}",
+        })
     if slug and action in {"publish_post", "edit_post"}:
         checks.append({"name": "slug_visible_after_update", "ok": slug in evidence_text, "detail": f"slug={slug}"})
     if live_url and action in {"publish_post", "edit_post"}:
         status = public_probe.get("status") if isinstance(public_probe, dict) else None
         checks.append({"name": "public_url_reachable", "ok": bool(public_probe and public_probe.get("ok")), "detail": f"url={live_url} status={status}"})
+    if action == "delete_post":
+        checks.append({
+            "name": "delete_slug_present",
+            "ok": bool(slug),
+            "detail": f"slug={slug or chr(45)}",
+        })
     if slug and action == "delete_post":
         checks.append({"name": "slug_absent_after_delete", "ok": slug not in current_evidence_text, "detail": f"slug={slug}"})
     for item in _extract_replacement_expectations(operator_request, payload):
@@ -545,6 +661,8 @@ async def execute_action(project_id: int, action: str, payload: dict, source: st
         backup_ref=backup_ref,
         error=error,
     )
+    if ok and updated:
+        await _record_update_attribution(project_id, updated, action, payload, source, result if isinstance(result, dict) else None)
     return {"ok": ok, "run": updated, "bridge": result, "review": review}
 
 
@@ -581,6 +699,11 @@ async def status(project_id: int) -> dict:
     schedule = await get_schedule(project_id)
     audience_source = monitor_report if isinstance(monitor_report, dict) and monitor_report.get("ok") else monitor
     audience_monitor = classify_website_ops_audience(audience_source)
+    content_versions, attribution_events = await asyncio.gather(
+        website_ops_storage.list_content_versions(project_id, limit=20),
+        website_ops_storage.list_attribution_events(project_id, limit=50),
+    )
+    attribution = build_attribution_chain(goal_result.get("goal") if isinstance(goal_result, dict) else None, runs, audience_monitor, content_versions, attribution_events)
     return {
         "ok": bool(bridge.get("ok")),
         "bridge": bridge,
@@ -591,6 +714,7 @@ async def status(project_id: int) -> dict:
         "monitor": monitor,
         "monitor_report": monitor_report,
         "audience_monitor": audience_monitor,
+        "attribution": attribution,
         "schedule": schedule,
         "goal": goal_result.get("goal") if isinstance(goal_result, dict) else None,
         "autopilot": {
@@ -656,7 +780,7 @@ def _payload_from_hermes(text: str, monitor_text: str) -> tuple[dict, str]:
     parsed = _json_from_text(text)
     if not parsed:
         payload = _fallback_post_payload(monitor_text)
-        return payload, "Hermes did not return JSON; publishing fallback monitor report."
+        return payload, "OpenCMO Agent did not return structured content; publishing fallback monitor report."
 
     today = date.today().isoformat()
     title = str(parsed.get("title") or f"官网运营周报 {today}").strip()
@@ -674,7 +798,7 @@ def _payload_from_hermes(text: str, monitor_text: str) -> tuple[dict, str]:
         "body": body,
         "overwrite": True,
     }
-    return payload, str(parsed.get("operator_note") or "Hermes generated a publish-ready operations update.").strip()
+    return payload, str(parsed.get("operator_note") or "OpenCMO Agent generated a publish-ready operations update.").strip()
 
 
 async def default_project(account_id: int | None = None) -> dict:
@@ -783,7 +907,7 @@ async def autopilot_run(project_id: int, locale: str = "zh") -> dict:
         project_id,
         role="system",
         agent="OpenCMO",
-        content=("启动全自动官网运营流程：监控、询问 Hermes、发布并验证。" if locale == "zh" else "Starting full-auto website operations loop: monitor, ask Hermes, publish, verify."),
+        content=("启动全自动官网运营流程：监控、请求 OpenCMO 官网运营专家、发布并验证。" if locale == "zh" else "Starting full-auto website operations loop: monitor, ask the OpenCMO Website Ops Expert, publish, verify."),
     )
 
     monitor = await execute_passthrough("monitor_report", {}, timeout=180)
@@ -823,8 +947,8 @@ async def autopilot_run(project_id: int, locale: str = "zh") -> dict:
         conversation_id,
         project_id,
         role="assistant",
-        agent="Hermes",
-        content=hermes_text or "Hermes returned no text.",
+        agent="OpenCMO Agent",
+        content=hermes_text or "OpenCMO Agent returned no text.",
         metadata={"ok": bool(hermes.get("ok")) if isinstance(hermes, dict) else False},
     )
 
@@ -866,6 +990,55 @@ async def autopilot_run(project_id: int, locale: str = "zh") -> dict:
     }
 
 
+def _format_review_evidence_message(action: str, payload: dict, result: dict, review: dict, locale: str) -> str:
+    run = result.get("run") if isinstance(result, dict) else None
+    run = run if isinstance(run, dict) else {}
+    checks = review.get("checks") if isinstance(review, dict) else []
+    checks = checks if isinstance(checks, list) else []
+    missing = review.get("missing") if isinstance(review, dict) else []
+    missing = [str(item) for item in missing] if isinstance(missing, list) else []
+    locator = _content_ref_from_payload(action, payload)
+    summary = str(review.get("summary") or "").strip() if isinstance(review, dict) else ""
+    ok = bool(review.get("ok")) if isinstance(review, dict) else False
+    if locale == "zh":
+        lines = ["官网更新已完成并通过审计。" if ok else "官网更新未通过审计，未标记为完成。"]
+        lines.append(f"执行动作：{action}")
+        if locator:
+            lines.append(f"目标定位：{locator}")
+        if run.get("id"):
+            lines.append(f"运行记录：#{run['id']}（{run.get('status') or '-'}）")
+        if checks:
+            lines.append("验证依据：")
+            for check in checks[:6]:
+                name = str(check.get("name") or "check")
+                state = "通过" if check.get("ok") else "未通过"
+                detail = str(check.get("detail") or "").strip()
+                lines.append(f"- {name}: {state}" + (f"（{detail}）" if detail else ""))
+        if missing:
+            lines.append("缺失证据：" + "、".join(missing))
+        if summary:
+            lines.append(f"审计结论：{summary}")
+        return '\n'.join(lines)
+    lines = ["Website update completed and passed audit." if ok else "Website update did not pass audit and was not marked complete."]
+    lines.append(f"Action: {action}")
+    if locator:
+        lines.append(f"Target locator: {locator}")
+    if run.get("id"):
+        lines.append(f"Run record: #{run['id']} ({run.get('status') or '-'})")
+    if checks:
+        lines.append("Verification evidence:")
+        for check in checks[:6]:
+            name = str(check.get("name") or "check")
+            state = "passed" if check.get("ok") else "failed"
+            detail = str(check.get("detail") or "").strip()
+            lines.append(f"- {name}: {state}" + (f" ({detail})" if detail else ""))
+    if missing:
+        lines.append("Missing evidence: " + ", ".join(missing))
+    if summary:
+        lines.append(f"Audit conclusion: {summary}")
+    return '\n'.join(lines)
+
+
 async def create_operator_message(project_id: int, message: str, locale: str = "zh", conversation_id: int | None = None) -> dict:
     locale = _normalize_website_ops_locale(locale)
     project = await storage.get_project(project_id)
@@ -879,13 +1052,20 @@ async def create_operator_message(project_id: int, message: str, locale: str = "
         previous_messages = await website_ops_storage.list_website_ops_messages(conversation_id)
         await website_ops_storage.update_website_ops_conversation(conversation_id, status="running")
     else:
-        conversation = await website_ops_storage.create_website_ops_conversation(
-            project_id,
-            f"OpenCMO Agent request {date.today().isoformat()}",
-            "用户与 OpenCMO Agent 直连对话" if locale == "zh" else "Direct OpenCMO Agent conversation",
-        )
-        conversation_id = int(conversation["id"])
-        previous_messages = []
+        recent_conversations = await website_ops_storage.list_website_ops_conversations(project_id, limit=1)
+        if recent_conversations:
+            conversation = recent_conversations[0]
+            conversation_id = int(conversation["id"])
+            previous_messages = await website_ops_storage.list_website_ops_messages(conversation_id)
+            await website_ops_storage.update_website_ops_conversation(conversation_id, status="running")
+        else:
+            conversation = await website_ops_storage.create_website_ops_conversation(
+                project_id,
+                (f"OpenCMO 官网运营专家 {date.today().isoformat()}" if locale == "zh" else f"OpenCMO Website Ops Expert {date.today().isoformat()}"),
+                "用户与 OpenCMO 官网运营专家持续对话" if locale == "zh" else "Direct OpenCMO Website Ops Expert conversation",
+            )
+            conversation_id = int(conversation["id"])
+            previous_messages = []
     await website_ops_storage.add_website_ops_message(
         conversation_id,
         project_id,
@@ -994,8 +1174,8 @@ Return exactly: {{"actions":[{{"action":"publish_post","payload":{{...}}}}]}}
                 role="assistant",
                 agent="OpenCMO Website Ops Reviewer",
                 run_id=run_id,
-                content=str(review.get("summary") or ("审查未通过。" if locale == "zh" else "Review failed.")),
-                metadata={"review": review},
+                content=_format_review_evidence_message(action, payload, result, review, locale),
+                metadata={"review": review, "evidence_visible": True},
             )
 
     if requested_update and hermes_ok and not action_requests:
@@ -1021,7 +1201,7 @@ Return exactly: {{"actions":[{{"action":"publish_post","payload":{{...}}}}]}}
         if action_results:
             summary = ("官网动作已执行并通过审查" if final_ok else "官网动作审查失败") if locale == "zh" else ("Website actions executed and reviewed" if final_ok else "Website action review failed")
         else:
-            summary = ("OpenCMO Agent 已回复" if locale == "zh" else "OpenCMO Agent answered") if hermes_ok else ("OpenCMO Agent 请求失败" if locale == "zh" else "OpenCMO Agent request failed")
+            summary = ("OpenCMO 官网运营专家已回复" if locale == "zh" else "OpenCMO Website Ops Expert answered") if hermes_ok else ("OpenCMO 官网运营专家请求失败" if locale == "zh" else "OpenCMO Website Ops Expert request failed")
 
     await website_ops_storage.update_website_ops_conversation(
         conversation_id,

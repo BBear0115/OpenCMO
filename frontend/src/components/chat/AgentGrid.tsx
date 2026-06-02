@@ -21,6 +21,8 @@ import {
   Briefcase,
   Rss,
 } from "lucide-react";
+import { useState } from "react";
+import { Link } from "react-router";
 import { useI18n } from "../../i18n";
 import { resolveLocaleText, type Locale } from "../../i18n/locale";
 
@@ -500,6 +502,44 @@ const AGENTS: AgentCard[] = [
   },
 ];
 
+const FEATURED_AGENT_IDS = ["cmo", "geo", "zhihu", "twitter", "reddit"];
+
+const QUICK_STARTS: { id: string; labels: LocalizedText; prompts: LocalizedText }[] = [
+  {
+    id: "omnichannel",
+    labels: { en: "Omnichannel marketing plan", zh: "全渠道营销方案" },
+    prompts: {
+      en: "Create an omnichannel marketing plan for this brand, including positioning, channels, content themes, cadence, and first-week actions.",
+      zh: "为这个品牌制定一份全渠道营销方案，包括定位、渠道、内容主题、节奏和第一周动作。",
+    },
+  },
+  {
+    id: "competitor",
+    labels: { en: "Deep competitor analysis", zh: "竞品深度分析" },
+    prompts: {
+      en: "Run a deep competitor analysis for this brand and summarize positioning gaps, channel opportunities, and concrete next actions.",
+      zh: "为这个品牌做竞品深度分析，总结定位差距、渠道机会和具体下一步动作。",
+    },
+  },
+  {
+    id: "geo",
+    labels: { en: "Improve AI visibility", zh: "提升 AI 可见度" },
+    prompts: {
+      en: "Help improve this brand's AI visibility and GEO performance. Start with diagnosis, then propose website and content improvements.",
+      zh: "帮助这个品牌提升 AI 可见度和 GEO 表现。先诊断现状，再提出官网和内容优化方案。",
+    },
+  },
+  {
+    id: "blog",
+    labels: { en: "Generate blog article", zh: "生成博客文章" },
+    prompts: {
+      en: "Generate a blog article for this brand with title, outline, SEO/GEO angle, and publication-ready draft.",
+      zh: "为这个品牌生成一篇博客文章，包括标题、大纲、SEO/GEO 角度和可发布正文。",
+    },
+  },
+];
+
+
 function PriorityStars({ count }: { count: number }) {
   return <span className="ml-1 text-[10px] text-amber-500">{"★".repeat(count)}</span>;
 }
@@ -507,57 +547,116 @@ function PriorityStars({ count }: { count: number }) {
 export function AgentGrid({
   onSelect,
   projectName,
+  showAll = false,
 }: {
-  onSelect: (prompt: string) => void;
+  onSelect: (prompt: string, expertLabel?: string) => void;
   projectName?: string | null;
+  showAll?: boolean;
 }) {
   const { locale, t } = useI18n();
+  const [selectedAgentId, setSelectedAgentId] = useState("cmo");
 
   const buildPrompt = (basePrompt: string) => {
     if (!projectName || !basePrompt) return basePrompt;
     return t("agentGrid.projectPrefix", { name: projectName }) + basePrompt;
   };
 
-  const cmoPrompt = projectName ? t("agentGrid.cmoPrompt", { name: projectName }) : "";
+  const cmoPrompt = t("agentGrid.cmoPrompt", { name: projectName || t("chat.allProjects") });
+  const visibleAgents = showAll
+    ? AGENTS
+    : FEATURED_AGENT_IDS.map((id) => AGENTS.find((agent) => agent.id === id)).filter((agent): agent is AgentCard => Boolean(agent));
 
   return (
     <div>
-      <div className="mb-6 text-center">
-        <h2 className="text-lg font-semibold text-slate-900">{t("agentGrid.title")}</h2>
-        <p className="mt-1 text-sm text-slate-400">{t("agentGrid.subtitle")}</p>
+      <div className="mb-6 flex flex-col gap-3 text-center sm:flex-row sm:items-end sm:justify-between sm:text-left">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">{t("agentGrid.title")}</h2>
+          <p className="mt-1 text-sm text-slate-400">{t("agentGrid.subtitle")}</p>
+        </div>
+        {!showAll && (
+          <Link
+            to="/agents"
+            className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+          >
+            {t("agentGrid.moreExperts")}
+          </Link>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-4">
-        {AGENTS.map((agent) => {
+        {visibleAgents.map((agent) => {
           const Icon = agent.icon;
+          const selected = selectedAgentId === agent.id;
           const resolvedPrompt = agent.id === "cmo"
             ? cmoPrompt
             : buildPrompt(resolveLocaleText(locale, agent.prompts ?? { en: "" }));
 
           return (
-            <button
+            <article
               key={agent.id}
-              onClick={() => {
-                if (resolvedPrompt) onSelect(resolvedPrompt);
-              }}
-              disabled={!resolvedPrompt}
-              className="group flex flex-col items-start rounded-xl border border-slate-100 p-4 text-left transition-all duration-150 hover:border-slate-200 hover:bg-slate-50 hover:shadow-sm disabled:cursor-default disabled:hover:border-slate-100 disabled:hover:bg-transparent disabled:hover:shadow-none"
+              onClick={() => setSelectedAgentId(agent.id)}
+              className={`group flex min-h-[132px] cursor-pointer flex-col items-start rounded-xl border p-4 text-left transition-all duration-150 ${
+                selected
+                  ? "border-slate-900 bg-white shadow-sm ring-2 ring-slate-900/5"
+                  : "border-slate-100 hover:border-slate-200 hover:bg-slate-50 hover:shadow-sm"
+              }`}
             >
-              <div
-                className={`mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ${agent.color} text-white shadow-sm`}
-              >
-                <Icon size={16} />
+              <div className="mb-3 flex w-full items-start justify-between gap-2">
+                <div
+                  className={`flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ${agent.color} text-white shadow-sm`}
+                >
+                  <Icon size={16} />
+                </div>
+                {selected ? (
+                  <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-white">
+                    {t("agentGrid.selected")}
+                  </span>
+                ) : null}
               </div>
               <span className="text-sm font-semibold text-slate-800">
                 {resolveLocaleText(locale, agent.labels)}
                 {agent.priority ? <PriorityStars count={agent.priority} /> : null}
               </span>
-              <span className="mt-0.5 text-[11px] leading-tight text-slate-400">
+              <span className="mt-0.5 flex-1 text-[11px] leading-tight text-slate-400">
                 {resolveLocaleText(locale, agent.descs)}
               </span>
-            </button>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setSelectedAgentId(agent.id);
+                  if (resolvedPrompt) onSelect(resolvedPrompt, resolveLocaleText(locale, agent.labels));
+                }}
+                disabled={!resolvedPrompt}
+                className={`mt-3 h-8 rounded-lg px-3 text-xs font-semibold transition ${
+                  selected
+                    ? "bg-slate-900 text-white hover:bg-slate-800"
+                    : "bg-white text-slate-700 opacity-0 shadow-sm ring-1 ring-slate-200 hover:bg-slate-50 group-hover:opacity-100"
+                } disabled:pointer-events-none disabled:opacity-0`}
+              >
+                {t("agentGrid.summon")}
+              </button>
+            </article>
           );
         })}
       </div>
+      {!showAll && (
+        <div className="mt-6 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {QUICK_STARTS.map((item) => {
+            const label = resolveLocaleText(locale, item.labels);
+            const prompt = buildPrompt(resolveLocaleText(locale, item.prompts));
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelect(prompt)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-3 text-left text-xs font-semibold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

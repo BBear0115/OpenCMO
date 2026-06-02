@@ -83,3 +83,14 @@ export async function* streamChat(
     }
   }
 }
+
+
+export function structureVoiceTranscript(
+  transcript: string,
+  locale?: string,
+): Promise<{ ok: boolean; original_text: string; structured_text: string; changed: boolean; fallback?: boolean }> {
+  return apiJson("/chat/voice/structure", {
+    method: "POST",
+    body: JSON.stringify({ transcript, locale }),
+  });
+}

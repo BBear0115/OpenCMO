@@ -5,6 +5,13 @@ import json
 from opencmo.storage._db import get_db
 
 
+async def _ensure_column(db, table: str, column: str, definition: str) -> None:
+    cursor = await db.execute(f"PRAGMA table_info({table})")
+    rows = await cursor.fetchall()
+    if column not in {row[1] for row in rows}:
+        await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 async def ensure_website_ops_schema() -> None:
     db = await get_db()
     try:
@@ -20,6 +27,9 @@ async def ensure_website_ops_schema() -> None:
                 result_json TEXT NOT NULL DEFAULT '{}',
                 backup_ref TEXT NOT NULL DEFAULT '',
                 checks_json TEXT NOT NULL DEFAULT '{}',
+                approval_required INTEGER NOT NULL DEFAULT 0,
+                approval_status TEXT NOT NULL DEFAULT 'not_required',
+                approval_policy TEXT NOT NULL DEFAULT 'not_required',
                 error TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 completed_at TEXT
@@ -29,6 +39,9 @@ async def ensure_website_ops_schema() -> None:
         await db.execute(
             "CREATE INDEX IF NOT EXISTS idx_website_ops_runs_project_created ON website_ops_runs(project_id, created_at DESC)"
         )
+        await _ensure_column(db, "website_ops_runs", "approval_required", "INTEGER NOT NULL DEFAULT 0")
+        await _ensure_column(db, "website_ops_runs", "approval_status", "TEXT NOT NULL DEFAULT 'not_required'")
+        await _ensure_column(db, "website_ops_runs", "approval_policy", "TEXT NOT NULL DEFAULT 'not_required'")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS website_ops_conversations (
@@ -65,6 +78,43 @@ async def ensure_website_ops_schema() -> None:
         )
         await db.execute(
             """
+            CREATE TABLE IF NOT EXISTS website_ops_content_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL REFERENCES projects(id),
+                run_id INTEGER REFERENCES website_ops_runs(id),
+                content_type TEXT NOT NULL DEFAULT 'page',
+                content_ref TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                update_source TEXT NOT NULL DEFAULT 'manual',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_website_ops_content_versions_project_created ON website_ops_content_versions(project_id, created_at DESC)"
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS website_ops_attribution_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL REFERENCES projects(id),
+                run_id INTEGER REFERENCES website_ops_runs(id),
+                event_type TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '',
+                target TEXT NOT NULL DEFAULT '',
+                content_ref TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_website_ops_attr_project_created ON website_ops_attribution_events(project_id, created_at DESC)"
+        )
+        await db.execute(
+            """
             CREATE TABLE IF NOT EXISTS website_ops_goals (
                 project_id INTEGER PRIMARY KEY REFERENCES projects(id),
                 background TEXT NOT NULL DEFAULT '',
@@ -94,22 +144,36 @@ def _row_to_dict(row) -> dict:
         "result": json.loads(row[6] or "{}"),
         "backup_ref": row[7] or "",
         "checks": json.loads(row[8] or "{}"),
-        "error": row[9] or "",
-        "created_at": row[10],
-        "completed_at": row[11],
+        "approval_required": bool(row[9]),
+        "approval_status": row[10] or "not_required",
+        "approval_policy": row[11] or "not_required",
+        "error": row[12] or "",
+        "created_at": row[13],
+        "completed_at": row[14],
     }
+
+
+def _approval_node_for_action(action: str) -> tuple[int, str, str]:
+    update_actions = {"publish_post", "edit_post", "delete_post", "restore_backup", "upload_image"}
+    if action in update_actions:
+        return 0, "skipped", "direct_execution_reserved"
+    return 0, "not_required", "not_required"
 
 
 async def create_website_ops_run(project_id: int, action: str, payload: dict, source: str) -> dict:
     await ensure_website_ops_schema()
+    approval_required, approval_status, approval_policy = _approval_node_for_action(action)
     db = await get_db()
     try:
         cursor = await db.execute(
             """
-            INSERT INTO website_ops_runs (project_id, action, status, source, payload_json)
-            VALUES (?, ?, 'queued', ?, ?)
+            INSERT INTO website_ops_runs (
+                project_id, action, status, source, payload_json,
+                approval_required, approval_status, approval_policy
+            )
+            VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)
             """,
-            (project_id, action, source, json.dumps(payload, ensure_ascii=False)),
+            (project_id, action, source, json.dumps(payload, ensure_ascii=False), approval_required, approval_status, approval_policy),
         )
         await db.commit()
         run_id = cursor.lastrowid
@@ -164,7 +228,8 @@ async def get_website_ops_run(run_id: int) -> dict | None:
         cursor = await db.execute(
             """
             SELECT id, project_id, action, status, source, payload_json, result_json,
-                   backup_ref, checks_json, error, created_at, completed_at
+                   backup_ref, checks_json, approval_required, approval_status,
+                   approval_policy, error, created_at, completed_at
               FROM website_ops_runs WHERE id = ?
             """,
             (run_id,),
@@ -182,7 +247,8 @@ async def list_website_ops_runs(project_id: int, limit: int = 50) -> list[dict]:
         cursor = await db.execute(
             """
             SELECT id, project_id, action, status, source, payload_json, result_json,
-                   backup_ref, checks_json, error, created_at, completed_at
+                   backup_ref, checks_json, approval_required, approval_status,
+                   approval_policy, error, created_at, completed_at
               FROM website_ops_runs
              WHERE project_id = ?
              ORDER BY created_at DESC
@@ -427,6 +493,167 @@ async def get_website_ops_goal(project_id: int) -> dict | None:
     finally:
         await db.close()
 
+
+
+def _content_version_row_to_dict(row) -> dict:
+    return {
+        "id": row[0],
+        "project_id": row[1],
+        "run_id": row[2],
+        "content_type": row[3] or "page",
+        "content_ref": row[4] or "",
+        "title": row[5] or "",
+        "update_source": row[6] or "manual",
+        "metadata": json.loads(row[7] or "{}"),
+        "created_at": row[8],
+    }
+
+
+def _attribution_event_row_to_dict(row) -> dict:
+    return {
+        "id": row[0],
+        "project_id": row[1],
+        "run_id": row[2],
+        "event_type": row[3] or "",
+        "source": row[4] or "",
+        "target": row[5] or "",
+        "content_ref": row[6] or "",
+        "channel": row[7] or "",
+        "metadata": json.loads(row[8] or "{}"),
+        "created_at": row[9],
+    }
+
+
+async def record_content_version(
+    project_id: int,
+    *,
+    run_id: int | None = None,
+    content_type: str = "page",
+    content_ref: str = "",
+    title: str = "",
+    update_source: str = "manual",
+    metadata: dict | None = None,
+) -> dict:
+    await ensure_website_ops_schema()
+    db = await get_db()
+    try:
+        cursor = await db.execute(
+            """
+            INSERT INTO website_ops_content_versions
+                (project_id, run_id, content_type, content_ref, title, update_source, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id,
+                run_id,
+                str(content_type or "page"),
+                str(content_ref or ""),
+                str(title or ""),
+                str(update_source or "manual"),
+                json.dumps(metadata or {}, ensure_ascii=False),
+            ),
+        )
+        await db.commit()
+        version_id = cursor.lastrowid
+        cursor = await db.execute(
+            """
+            SELECT id, project_id, run_id, content_type, content_ref, title, update_source, metadata_json, created_at
+              FROM website_ops_content_versions
+             WHERE id = ?
+            """,
+            (version_id,),
+        )
+        row = await cursor.fetchone()
+        return _content_version_row_to_dict(row)
+    finally:
+        await db.close()
+
+
+async def list_content_versions(project_id: int, limit: int = 20) -> list[dict]:
+    await ensure_website_ops_schema()
+    db = await get_db()
+    try:
+        cursor = await db.execute(
+            """
+            SELECT id, project_id, run_id, content_type, content_ref, title, update_source, metadata_json, created_at
+              FROM website_ops_content_versions
+             WHERE project_id = ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?
+            """,
+            (project_id, limit),
+        )
+        rows = await cursor.fetchall()
+        return [_content_version_row_to_dict(row) for row in rows]
+    finally:
+        await db.close()
+
+
+async def record_attribution_event(
+    project_id: int,
+    *,
+    event_type: str,
+    run_id: int | None = None,
+    source: str = "",
+    target: str = "",
+    content_ref: str = "",
+    channel: str = "",
+    metadata: dict | None = None,
+) -> dict:
+    await ensure_website_ops_schema()
+    db = await get_db()
+    try:
+        cursor = await db.execute(
+            """
+            INSERT INTO website_ops_attribution_events
+                (project_id, run_id, event_type, source, target, content_ref, channel, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id,
+                run_id,
+                str(event_type or "unknown"),
+                str(source or ""),
+                str(target or ""),
+                str(content_ref or ""),
+                str(channel or ""),
+                json.dumps(metadata or {}, ensure_ascii=False),
+            ),
+        )
+        await db.commit()
+        event_id = cursor.lastrowid
+        cursor = await db.execute(
+            """
+            SELECT id, project_id, run_id, event_type, source, target, content_ref, channel, metadata_json, created_at
+              FROM website_ops_attribution_events
+             WHERE id = ?
+            """,
+            (event_id,),
+        )
+        row = await cursor.fetchone()
+        return _attribution_event_row_to_dict(row)
+    finally:
+        await db.close()
+
+
+async def list_attribution_events(project_id: int, limit: int = 50) -> list[dict]:
+    await ensure_website_ops_schema()
+    db = await get_db()
+    try:
+        cursor = await db.execute(
+            """
+            SELECT id, project_id, run_id, event_type, source, target, content_ref, channel, metadata_json, created_at
+              FROM website_ops_attribution_events
+             WHERE project_id = ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?
+            """,
+            (project_id, limit),
+        )
+        rows = await cursor.fetchall()
+        return [_attribution_event_row_to_dict(row) for row in rows]
+    finally:
+        await db.close()
 
 async def upsert_website_ops_goal(
     project_id: int,

@@ -23,6 +23,156 @@ _STREAM_IDLE_EVENT_TIMEOUT_SECONDS = 20.0
 _MARKETING_REVIEW_TIMEOUT_SECONDS = 30.0
 
 
+_BLOG_LIST_ARTICLES = [
+    ("what-is-a-cmo", "CMO 是做什么的？职责、核心指标，以及 AI 为什么会改变这个角色"),
+    ("what-is-product-marketing", "什么是产品营销？职责、典型工作，以及它到底放在哪一层"),
+    ("what-is-go-to-market-strategy", "什么是 Go-to-Market Strategy？GTM、营销战略和执行到底怎么区分"),
+    ("what-is-brand-positioning", "什么是品牌定位？团队如何定义市场真正记住的那句话"),
+    ("demand-generation-vs-lead-generation", "Demand Generation 和 Lead Generation 有什么区别？B2B 团队到底该优化什么"),
+    ("ai-cmo-workspace", "为什么我们拒绝再做一个营销仪表盘"),
+    ("visibility-operating-system", "为什么 SEO、GEO、SERP 和社区信号必须放进同一个战情室"),
+    ("crawler-readable-brand-surface", "怎样让 Google、AI agent 和真实用户读到同一个品牌故事"),
+    ("inside-opencmo-workspace", "OpenCMO 里到底有什么：从监控、报告到增长执行的完整链路"),
+    ("opencmo-vs-mautic-posthog", "OpenCMO vs Mautic vs PostHog：它们分别解决哪一层可见度问题"),
+    ("who-should-use-opencmo", "谁应该用 OpenCMO，以及它从什么时候开始值得"),
+    ("first-30-days-with-opencmo", "前 30 天怎么用 OpenCMO：一份可执行的上手路线"),
+]
+
+
+def _is_blog_list_query(message: str) -> bool:
+    normalized = re.sub(r"\s+", "", message.lower())
+    if not any(token in normalized for token in ("博客", "blog", "文章", "post")):
+        return False
+    return any(token in normalized for token in ("有哪些", "哪几篇", "几篇", "列表", "列出", "查看", "多少"))
+
+
+def _blog_list_response(locale: str = "zh") -> str:
+    site_prefix = "https://www.aidcmo.com/zh/blog"
+    lines = [f"官网目前有 {len(_BLOG_LIST_ARTICLES)} 篇博客："]
+    for index, (slug, title) in enumerate(_BLOG_LIST_ARTICLES, start=1):
+        lines.append(f"{index}. [{title}]({site_prefix}/{slug})")
+    return "\n".join(lines)
+
+
+def _is_website_ops_query(message: str) -> bool:
+    normalized = re.sub(r"\s+", "", message.lower())
+    scope_tokens = (
+        "官网", "网站", "站点", "页面", "博客", "blog", "post", "文章",
+        "zhangxiaojiang", "aidcmo", "opencmo官网",
+    )
+    action_tokens = (
+        "运营", "监控", "检查", "健康", "状态", "访问", "流量", "爬虫", "引用", "ai引用",
+        "发布", "更新", "修改", "编辑", "删除", "上传", "恢复", "备份", "上线", "下线",
+        "list_posts", "monitor", "websiteops", "website-ops",
+    )
+    return any(token in normalized for token in scope_tokens) and any(token in normalized for token in action_tokens)
+
+
+def _is_website_ops_status_query(message: str) -> bool:
+    normalized = re.sub(r"\s+", "", message.lower())
+    read_tokens = ("监控", "状态", "健康", "检查", "访问", "流量", "引用", "爬虫", "agent", "crawler", "monitor")
+    write_tokens = ("发布", "更新", "修改", "编辑", "删除", "上传", "恢复", "备份", "上线", "下线", "执行")
+    if any(token in normalized for token in ("不要执行更新", "不要更新", "不执行更新", "不要执行", "不需要更新")):
+        return any(token in normalized for token in read_tokens)
+    return any(token in normalized for token in read_tokens) and not any(token in normalized for token in write_tokens)
+
+
+def _format_website_ops_status_response(result: dict, locale: str = "zh") -> str:
+    if not isinstance(result, dict):
+        return "官网监控状态读取失败。"
+
+    bridge = result.get("bridge") if isinstance(result.get("bridge"), dict) else {}
+    hermes = result.get("hermes") if isinstance(result.get("hermes"), dict) else {}
+    posts = result.get("posts") if isinstance(result.get("posts"), dict) else {}
+    monitor = result.get("monitor") if isinstance(result.get("monitor"), dict) else {}
+    monitor_report = result.get("monitor_report") if isinstance(result.get("monitor_report"), dict) else {}
+    audience = result.get("audience_monitor") if isinstance(result.get("audience_monitor"), dict) else {}
+    attribution = result.get("attribution") if isinstance(result.get("attribution"), dict) else {}
+    schedule = result.get("schedule") if isinstance(result.get("schedule"), dict) else {}
+    autopilot = result.get("autopilot") if isinstance(result.get("autopilot"), dict) else {}
+
+    lines = ["张小姜官网运营状态："]
+    lines.append(f"- Website Ops Bridge：{'启用' if bridge.get('enabled') else '未启用'}（ok={bool(bridge.get('ok'))}）")
+    if bridge.get("error"):
+        lines.append(f"  原因：{bridge.get('error')}")
+    lines.append(f"- Hermes Action：{'启用' if hermes.get('enabled') else '未启用'}（ok={bool(hermes.get('ok'))}）")
+    if hermes.get("error"):
+        lines.append(f"  原因：{hermes.get('error')}")
+    lines.append(f"- 文章列表：{'可用' if posts.get('ok') else '不可用'}")
+    lines.append(f"- 监控数据：{'可用' if monitor.get('ok') else '不可用'}")
+    lines.append(f"- 监控报告：{'可用' if monitor_report.get('ok') else '不可用'}")
+
+    if audience.get("ok"):
+        human = (audience.get("human") or {}).get("count", 0)
+        agent = (audience.get("agent") or {}).get("count", 0)
+        crawler = (audience.get("crawler") or {}).get("count", 0)
+        unknown = (audience.get("unknown") or {}).get("count", 0)
+        lines.append(f"- 访问识别：human={human}，agent={agent}，crawler={crawler}，unknown={unknown}（confidence={audience.get('confidence') or '-'}）")
+
+    if isinstance(attribution.get("summary"), dict):
+        summary = attribution["summary"]
+        lines.append(
+            "- 归因闭环："
+            f"内容更新 {summary.get('content_updates', 0)}，"
+            f"AI 引用/爬虫 {summary.get('ai_crawler_or_reference', 0)}，"
+            f"网站访问 {summary.get('website_visits', 0)}，"
+            f"企微线索 {summary.get('wecom_leads', 0)}"
+        )
+    if isinstance(schedule.get("job"), dict):
+        lines.append(f"- 定时任务：已配置（enabled={schedule['job'].get('enabled')}）")
+    else:
+        lines.append("- 定时任务：未配置")
+    if autopilot:
+        lines.append(f"- 自动运营：{'启用' if autopilot.get('enabled') else '未启用'}（mode={autopilot.get('mode') or '-'}）")
+
+    conversations = result.get("conversations") if isinstance(result.get("conversations"), list) else []
+    if conversations:
+        latest = conversations[0]
+        lines.append(f"- 最近运营会话：#{latest.get('id')} {latest.get('status') or '-'}，{latest.get('updated_at') or '-'}")
+
+    if not bridge.get("enabled") or not hermes.get("enabled"):
+        lines.append("\n当前结论：官网项目已绑定，但服务器上的 Website Ops bridge/Hermes action 处于未启用状态；聊天框可以读取运营状态，但发布、更新、监控明细等动作需要先开启对应环境开关。")
+
+    return "\n".join(lines)
+
+
+def _format_website_ops_chat_response(result: dict, locale: str = "zh") -> str:
+    messages = result.get("messages") if isinstance(result, dict) else None
+    if not isinstance(messages, list):
+        return str(result.get("error") or "官网运营请求失败。") if isinstance(result, dict) else "官网运营请求失败。"
+
+    lines = ["已通过官网运营通道处理。"]
+    conversation = result.get("conversation") if isinstance(result, dict) else None
+    if isinstance(conversation, dict) and conversation.get("id"):
+        lines.append(f"会话记录：#{conversation['id']}（{conversation.get('status') or '-'}）")
+
+    visible: list[tuple[str, str]] = []
+    for item in messages:
+        if str(item.get("role") or "") == "user":
+            continue
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        visible.append((str(item.get("agent") or item.get("role") or "OpenCMO Agent"), content))
+
+    for agent, content in visible[-4:]:
+        clipped = content if len(content) <= 1800 else content[:1800].rstrip() + "..."
+        lines.append(f"\n**{agent}**\n{clipped}")
+
+    actions = result.get("actions") if isinstance(result, dict) else None
+    if isinstance(actions, list) and actions:
+        lines.append("\n执行记录：")
+        for item in actions:
+            action = item.get("action") or "action"
+            run = item.get("result", {}).get("run", {}) if isinstance(item.get("result"), dict) else {}
+            status = run.get("status") if isinstance(run, dict) else None
+            run_id = run.get("id") if isinstance(run, dict) else None
+            suffix = f"，run #{run_id}" if run_id else ""
+            lines.append(f"- {action}: {status or '-'}{suffix}")
+
+    return "\n".join(lines).strip()
+
+
 @router.get("/chat/context/{project_id}")
 async def api_v1_chat_context(project_id: int, request: Request):
     """Return structured project context for the Chat UI."""
@@ -399,47 +549,104 @@ def _resolve_direct_platform_agent(message: str):
     if _contains_any(normalized, _STRATEGY_MARKERS) and not _contains_any(normalized, tuple(spec.get("content_markers", ()))):
         return None
 
-    from opencmo.agents import (
-        devto_expert,
-        gitcode_expert,
-        hackernews_expert,
-        infoq_expert,
-        jike_expert,
-        juejin_expert,
-        linkedin_expert,
-        oschina_expert,
-        producthunt_expert,
-        reddit_expert,
-        ruanyifeng_expert,
-        sspai_expert,
-        twitter_expert,
-        v2ex_expert,
-        wechat_expert,
-        xiaohongshu_expert,
-        zhihu_expert,
+    from importlib import import_module
+
+    agent_modules = {
+        "twitter_expert": ("opencmo.agents.twitter", "twitter_expert"),
+        "linkedin_expert": ("opencmo.agents.linkedin", "linkedin_expert"),
+        "reddit_expert": ("opencmo.agents.reddit", "reddit_expert"),
+        "producthunt_expert": ("opencmo.agents.producthunt", "producthunt_expert"),
+        "zhihu_expert": ("opencmo.agents.zhihu", "zhihu_expert"),
+        "xiaohongshu_expert": ("opencmo.agents.xiaohongshu", "xiaohongshu_expert"),
+        "hackernews_expert": ("opencmo.agents.hackernews", "hackernews_expert"),
+        "v2ex_expert": ("opencmo.agents.v2ex", "v2ex_expert"),
+        "juejin_expert": ("opencmo.agents.juejin", "juejin_expert"),
+        "jike_expert": ("opencmo.agents.jike", "jike_expert"),
+        "wechat_expert": ("opencmo.agents.wechat", "wechat_expert"),
+        "oschina_expert": ("opencmo.agents.oschina", "oschina_expert"),
+        "gitcode_expert": ("opencmo.agents.gitcode", "gitcode_expert"),
+        "sspai_expert": ("opencmo.agents.sspai", "sspai_expert"),
+        "infoq_expert": ("opencmo.agents.infoq", "infoq_expert"),
+        "devto_expert": ("opencmo.agents.devto", "devto_expert"),
+        "ruanyifeng_expert": ("opencmo.agents.ruanyifeng", "ruanyifeng_expert"),
+    }
+    module_name, attr = agent_modules[spec["agent_attr"]]
+    return getattr(import_module(module_name), attr)
+
+
+
+_VOICE_FILLER_PATTERNS = (
+    r"\b(um+|uh+|like|you know|kind of|sort of)\b",
+    r"\b(就是|然后然后|然后呢|那个|这个|嗯+|啊+|呃+|额+|嘛|吧)\b",
+)
+
+
+def _dedupe_adjacent_voice_tokens(text: str) -> str:
+    tokens = text.split()
+    if not tokens:
+        return text
+    deduped: list[str] = []
+    for token in tokens:
+        if deduped and token == deduped[-1]:
+            continue
+        deduped.append(token)
+    return " ".join(deduped)
+
+
+def _clean_voice_transcript_fallback(text: str) -> str:
+    normalized = re.sub(r"\s+", " ", text).strip()
+    for pattern in _VOICE_FILLER_PATTERNS:
+        normalized = re.sub(pattern, "", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(r"([，,。.!?？])\s*\1+", r"\1", normalized)
+    normalized = re.sub(r"\s+", " ", normalized).strip(" ,，。")
+    normalized = _dedupe_adjacent_voice_tokens(normalized)
+    return normalized or text.strip()
+
+
+@router.post("/chat/voice/structure")
+async def api_v1_chat_voice_structure(request: Request):
+    body = await request.json()
+    transcript = str(body.get("transcript") or "").strip()
+    locale = str(body.get("locale") or "en").strip().lower()
+    if not transcript:
+        return JSONResponse({"error": "transcript is required"}, status_code=400)
+    if len(transcript) > 8000:
+        return JSONResponse({"error": "transcript is too long"}, status_code=400)
+
+    lang = "Chinese" if locale.startswith("zh") else "English"
+    system = (
+        "You clean spoken dictation for an AI marketing workbench. "
+        "Remove filler words, repeated phrases, and messy oral fragments. "
+        "Keep the original intent, facts, constraints, platform names, URLs, product names, and requested actions. "
+        "Do not answer the request. Return only the rewritten user input."
+    )
+    user = (
+        f"Language: {lang}\n"
+        "Rewrite this transcript into concise, structured text suitable to send as an AI task. "
+        "Do not add new requirements.\n\n"
+        f"Transcript:\n{transcript}"
     )
 
-    agent_map = {
-        "twitter_expert": twitter_expert,
-        "linkedin_expert": linkedin_expert,
-        "reddit_expert": reddit_expert,
-        "producthunt_expert": producthunt_expert,
-        "zhihu_expert": zhihu_expert,
-        "xiaohongshu_expert": xiaohongshu_expert,
-        "hackernews_expert": hackernews_expert,
-        "v2ex_expert": v2ex_expert,
-        "juejin_expert": juejin_expert,
-        "jike_expert": jike_expert,
-        "wechat_expert": wechat_expert,
-        "oschina_expert": oschina_expert,
-        "gitcode_expert": gitcode_expert,
-        "sspai_expert": sspai_expert,
-        "infoq_expert": infoq_expert,
-        "devto_expert": devto_expert,
-        "ruanyifeng_expert": ruanyifeng_expert,
-    }
-    return agent_map[spec["agent_attr"]]
+    try:
+        from opencmo import llm
 
+        structured = (await llm.chat_completion(system, user, temperature=0.1, timeout=20)).strip()
+        structured = structured.strip("\"'` \n")
+        if not structured:
+            raise ValueError("empty structured transcript")
+        fallback = False
+    except Exception as exc:
+        logger.warning("Voice transcript structuring fell back to local cleanup: %s", exc)
+        structured = _clean_voice_transcript_fallback(transcript)
+        fallback = True
+
+    return JSONResponse({
+        "ok": True,
+        "original_text": transcript,
+        "structured_text": structured,
+        "changed": structured != transcript,
+        "fallback": fallback,
+    })
 
 @router.post("/chat")
 async def api_v1_chat(request: Request):
@@ -458,6 +665,112 @@ async def api_v1_chat(request: Request):
         return JSONResponse({"error": "Invalid session_id"}, status_code=404)
     input_items = json.loads(session["input_items"])
 
+    locale = body.get("locale", "en")
+    if _is_blog_list_query(message):
+        final_output = _blog_list_response(locale)
+        updated_items = [*input_items, {"role": "user", "content": message}, {"role": "assistant", "content": final_output}]
+        await chat_sessions.update_session(session_id, updated_items, account_id=account_id)
+        await storage.record_usage_event(
+            account_id,
+            "ai_chat",
+            user_id=user_id,
+            project_id=session.get("project_id"),
+            metadata={"session_id": session_id, "agent_name": "CMO Agent", "fast_path": "blog_list"},
+        )
+
+        async def blog_list_stream():
+            yield 'data: {"type": "reasoning"}\n\n'
+            yield f"data: {json.dumps({'type': 'done', 'agent_name': 'CMO Agent', 'final_output': final_output, 'review_applied': False, 'review_profile': None, 'review_weak_points': []})}\n\n"
+
+        return StreamingResponse(blog_list_stream(), media_type="text/event-stream")
+
+    if _is_website_ops_query(message):
+        from opencmo.services import website_ops_service
+
+        async def website_ops_stream():
+            project_id_for_ops = None
+            yield "data: {\"type\": \"reasoning\"}\n\n"
+            try:
+                default_project = await website_ops_service.default_project(account_id=account_id)
+                if not default_project:
+                    raise RuntimeError("未找到默认官网项目，请先在官网运营界面绑定项目。")
+                project_id_for_ops = int(default_project.get("project_id") or default_project.get("project", {}).get("id"))
+                if _is_website_ops_status_query(message):
+                    yield f"data: {json.dumps({'type': 'tool_call', 'name': 'website_ops_status'}, ensure_ascii=False)}\n\n"
+                    ops_status = await website_ops_service.status(project_id_for_ops)
+                    yield f"data: {json.dumps({'type': 'tool_done'}, ensure_ascii=False)}\n\n"
+                    final_output = _format_website_ops_status_response(ops_status, locale=locale)
+                    updated_items = [
+                        *input_items,
+                        {"role": "user", "content": message},
+                        {"role": "assistant", "content": final_output, "agent": "OpenCMO Website Ops"},
+                    ]
+                    await chat_sessions.update_session(session_id, updated_items, account_id=account_id)
+                    await storage.record_usage_event(
+                        account_id,
+                        "ai_chat",
+                        user_id=user_id,
+                        project_id=project_id_for_ops,
+                        metadata={"session_id": session_id, "agent_name": "OpenCMO Website Ops", "tool": "website_ops_status"},
+                    )
+                    payload = {
+                        "type": "done",
+                        "agent_name": "OpenCMO Website Ops",
+                        "final_output": final_output,
+                        "review_applied": False,
+                        "review_profile": None,
+                        "review_weak_points": [],
+                    }
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    return
+                yield f"data: {json.dumps({'type': 'tool_call', 'name': 'website_ops_hermes'}, ensure_ascii=False)}\n\n"
+                ops_result = await website_ops_service.create_operator_message(
+                    project_id_for_ops,
+                    message,
+                    locale=locale,
+                )
+                yield f"data: {json.dumps({'type': 'tool_done'}, ensure_ascii=False)}\n\n"
+                final_output = _format_website_ops_chat_response(ops_result, locale=locale)
+                updated_items = [
+                    *input_items,
+                    {"role": "user", "content": message},
+                    {"role": "assistant", "content": final_output, "agent": "OpenCMO Website Ops"},
+                ]
+                await chat_sessions.update_session(session_id, updated_items, account_id=account_id)
+                await storage.record_usage_event(
+                    account_id,
+                    "ai_chat",
+                    user_id=user_id,
+                    project_id=project_id_for_ops,
+                    metadata={"session_id": session_id, "agent_name": "OpenCMO Website Ops", "tool": "website_ops_hermes"},
+                )
+                payload = {
+                    "type": "done",
+                    "agent_name": "OpenCMO Website Ops",
+                    "final_output": final_output,
+                    "review_applied": False,
+                    "review_profile": None,
+                    "review_weak_points": [],
+                }
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                logger.exception("Website ops chat route failed")
+                await storage.record_usage_event(
+                    account_id,
+                    "ai_chat",
+                    user_id=user_id,
+                    project_id=project_id_for_ops,
+                    metadata={"session_id": session_id, "agent_name": "OpenCMO Website Ops", "tool": "website_ops_hermes", "success": False},
+                )
+                payload = {
+                    "type": "error",
+                    "message": str(exc) or "官网运营请求失败。",
+                    "agent_name": "OpenCMO Website Ops",
+                }
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(website_ops_stream(), media_type="text/event-stream")
+
     if body.get("project_id") is None and session.get("project_id") is not None:
         body["project_id"] = session["project_id"]
 
@@ -474,7 +787,6 @@ async def api_v1_chat(request: Request):
             context_item = input_items[0]
 
     # Inject locale-aware system prompt
-    locale = body.get("locale", "en")
     lang_name = _LOCALE_NAMES.get(locale, "English")
     locale_prompt = {
         "role": "system",
@@ -486,13 +798,23 @@ async def api_v1_chat(request: Request):
     input_items.append({"role": "user", "content": message})
 
     async def event_stream():
+        yield "data: {\"type\": \"reasoning\"}\n\n"
         try:
-            from agents import Runner
+            from agents import Agent, Runner
 
-            from opencmo.agents.cmo import cmo_agent
             from opencmo.marketing_review import review_marketing_output_with_metadata
 
-            selected_agent = _resolve_direct_platform_agent(message) or cmo_agent
+            selected_agent = _resolve_direct_platform_agent(message)
+            if selected_agent is None:
+                try:
+                    from opencmo.agents.cmo import cmo_agent
+                except ModuleNotFoundError as exc:
+                    logger.warning("Full CMO agent unavailable; using lightweight fallback: %s", exc)
+                    cmo_agent = Agent(
+                        name="CMO Agent",
+                        instructions="You are OpenCMO's AI marketing workbench assistant. Answer clearly and practically.",
+                    )
+                selected_agent = cmo_agent
             result = Runner.run_streamed(selected_agent, input_items, max_turns=15)
             output_chunks: list[str] = []
             stream_timed_out = False

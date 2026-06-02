@@ -5,7 +5,7 @@ import { LOCALE_LABELS, SUPPORTED_LOCALES, type Locale } from "../../i18n/locale
 import { NotificationBell } from "./NotificationBell";
 
 export function TopBar({ onMenuClick }: { onMenuClick: () => void }) {
-  const { isAuthenticated, logout } = useAuth();
+  const { isAuthenticated, user, account, logout } = useAuth();
   const { locale, setLocale, t } = useI18n();
 
   return (
@@ -32,6 +32,15 @@ export function TopBar({ onMenuClick }: { onMenuClick: () => void }) {
           </select>
           <ChevronDown size={14} className="pointer-events-none absolute right-2.5 text-slate-400" />
         </label>
+        {isAuthenticated && user && (
+          <div className="hidden min-w-0 max-w-[300px] rounded-lg bg-slate-50 px-3 py-1.5 text-xs text-slate-500 ring-1 ring-slate-200 sm:block">
+            <p className="truncate font-semibold text-slate-800">{t("account.current")}: {user.name || user.email}</p>
+            <p className="truncate">
+              {t("account.email")}: {user.email} / {t("account.role")}: {user.role}
+            </p>
+            <p className="truncate">{t("account.account")}: {account?.name || t("account.accountMissing")}</p>
+          </div>
+        )}
         {isAuthenticated && (
           <button
             onClick={logout}

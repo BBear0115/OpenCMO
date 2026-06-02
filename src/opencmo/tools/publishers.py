@@ -6,7 +6,7 @@ import asyncio
 import logging
 from functools import partial
 
-from agents import function_tool
+from opencmo.tools._agents_compat import function_tool
 
 logger = logging.getLogger(__name__)
 

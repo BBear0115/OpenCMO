@@ -61,11 +61,13 @@ async def _wait_for_project_report_tasks(project_id: int, timeout_seconds: float
 @router.get("/projects/{project_id}/reports")
 async def api_v1_reports(
     project_id: int,
+    request: Request,
     kind: str | None = None,
     audience: str | None = None,
     locale: str | None = None,
 ):
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
     # Removed blocking wait for active report tasks
@@ -74,8 +76,9 @@ async def api_v1_reports(
 
 
 @router.get("/projects/{project_id}/reports/latest")
-async def api_v1_latest_reports(project_id: int, locale: str | None = None):
-    project = await storage.get_project(project_id)
+async def api_v1_latest_reports(project_id: int, request: Request, locale: str | None = None):
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
     # Removed blocking wait for active report tasks
@@ -106,10 +109,10 @@ async def api_v1_report_asset(asset_id: str):
 
 @router.post("/projects/{project_id}/reports/{kind}/regenerate")
 async def api_v1_regenerate_report(project_id: int, kind: str, request: Request):
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
-    account_id = await get_request_account_id(request)
     ok, usage = await storage.check_monthly_report_quota(account_id)
     if not ok:
         return JSONResponse({"error": "monthly_report_quota_exceeded", "usage": usage}, status_code=429)
@@ -178,10 +181,10 @@ async def api_v1_report_task(task_id: str, request: Request):
 @router.post("/projects/{project_id}/report")
 async def api_v1_report(project_id: int, request: Request):
     from opencmo import service
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
-    account_id = await get_request_account_id(request)
     ok, usage = await storage.check_monthly_report_quota(account_id)
     if not ok:
         return JSONResponse({"error": "monthly_report_quota_exceeded", "usage": usage}, status_code=429)

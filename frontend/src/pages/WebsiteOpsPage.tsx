@@ -12,19 +12,22 @@ import {
   MessageSquare,
   History,
   Mic,
+  MicOff,
   Paperclip,
   Plus,
   Sparkles,
   RefreshCw,
   RotateCcw,
   Send,
+  Wand2,
   ShieldCheck,
   X,
   XCircle,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { type ChangeEvent, useEffect, useMemo, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
+import { structureVoiceTranscript } from "../api/chat";
 import { createMonitor } from "../api/monitors";
 import { getProject, listProjects } from "../api/projects";
 import {
@@ -40,6 +43,7 @@ import {
   updateWebsiteOpsGoal,
   updateWebsiteOpsSchedule,
   type WebsiteOpsAudienceMonitor,
+  type WebsiteOpsAttribution,
   type WebsiteOpsConversation,
   type WebsiteOpsMessage,
   type WebsiteOpsRun,
@@ -47,6 +51,48 @@ import {
 import { ProjectTabs } from "../components/project/ProjectTabs";
 import { useI18n } from "../i18n";
 import type { Project } from "../types";
+
+type SpeechRecognitionEventLike = Event & {
+  resultIndex: number;
+  results: ArrayLike<{
+    isFinal: boolean;
+    0: { transcript: string };
+  }>;
+};
+
+type SpeechRecognitionErrorEventLike = Event & {
+  error?: string;
+};
+
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+type ChatImageAttachment = { name: string; type: string; size: number };
+type ChatFileAttachment = { name: string; type: string; size: number; textPreview: string };
+
+declare global {
+  interface Window {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  }
+}
+
+function normalizeSpeechLocale(locale: string) {
+  if (locale.startsWith("zh")) return "zh-CN";
+  if (locale.startsWith("es")) return "es-ES";
+  return "en-US";
+}
 
 function asText(value: unknown): string {
   if (value == null || value === "") return "-";
@@ -146,11 +192,12 @@ const websiteOpsCopy = {
     fullAuto: "full auto",
     latestPublish: "Latest publish",
     noCompletedPublish: "No completed publish",
-    agentConversation: "AI Website Agent",
+    agentName: "OpenCMO Website Ops Expert",
+    agentConversation: "AI Website Agent · OpenCMO Website Ops Expert",
     conversationHint: "Keep one continuous website conversation. Tool calls, reviews, and verification stay traceable in the flow.",
     noConversations: "No conversations",
-    noMessages: "No AI Website Agent messages yet.",
-    chatPlaceholder: "Ask the AI Website Agent to inspect, plan, publish, edit, verify, or roll back",
+    noMessages: "No OpenCMO Website Ops Expert messages yet.",
+    chatPlaceholder: "Ask the OpenCMO Website Ops Expert to inspect, plan, publish, edit, verify, or roll back",
     send: "Send",
     websiteLinks: "Website links",
     linkCount: "{{count}} links",
@@ -173,7 +220,7 @@ const websiteOpsCopy = {
     corePages: "Core pages",
     aiDraftGoal: "AI draft",
     aiDraftGoalTitle: "Draft requirement background",
-    aiDraftGoalHint: "Write a few plain sentences. Hermes will expand them into a structured requirement background.",
+    aiDraftGoalHint: "Write a few plain sentences. The OpenCMO Website Ops Expert will expand them into a structured requirement background.",
     aiDraftGoalPlaceholder: "Example: Build customer website hosting, automatic GEO content updates, crawler monitoring, and WeCom lead attribution.",
     generateGoal: "Generate draft",
     applyingDraft: "Generating...",
@@ -238,8 +285,15 @@ const websiteOpsCopy = {
     unknownVisits: "Unknown",
     audienceConfidence: "Confidence",
     detectedSignals: "Detected signals",
+    attributionTitle: "Attribution loop",
+    attributionSubtitle: "Content, crawler/reference, website visit, and WeCom lead signals connected for review.",
+    attributionContent: "Content versions",
+    attributionAI: "AI/crawler signals",
+    attributionVisits: "Website visits",
+    attributionLeads: "WeCom leads",
+    attributionNext: "Next optimization",
     tabOverview: "Overview",
-    tabAgent: "AI Website Agent",
+    tabAgent: "AI Website Agent · OpenCMO Website Ops Expert",
     tabGenerate: "Generation Ops",
     tabMonitor: "Monitoring Attribution",
     tabRollback: "Ops & Rollback",
@@ -253,7 +307,20 @@ const websiteOpsCopy = {
     modelDefault: "Default model",
     skillEntry: "Skills",
     attachImage: "Upload image",
+    attachFile: "Attach file",
     voiceInput: "Voice",
+    voiceFinish: "Finish",
+    voiceRecording: "Recording. Speak naturally.",
+    voiceListening: "Listening...",
+    voiceTranscribing: "Transcribing in real time...",
+    voiceStructuring: "Structuring transcript...",
+    voiceDone: "Structured transcript is ready. Review and send when ready.",
+    voiceDoneFallback: "Transcript cleaned locally. Review and send when ready.",
+    voiceFailed: "Voice input failed. Try again.",
+    voiceUnsupported: "Voice input is not supported in this browser.",
+    voicePermissionDenied: "Microphone permission was denied.",
+    voiceNoSpeech: "No speech was detected.",
+    voiceStructureFailed: "Could not structure the transcript. Original transcript was kept.",
     brandSpace: "Brand space",
     emptyAgentTitle: "Start operating this website",
     emptyAgentBody: "Ask for an inspection, an optimization idea, a publish task, or a verification follow-up.",
@@ -262,7 +329,7 @@ const websiteOpsCopy = {
     loading: "正在加载官网运营项目...",
     noProject: "未配置官网运营项目。",
     title: "AI原生品牌官网",
-    subtitle: "围绕同一个官网持续对话，AI官网智能体在背后调用真实工具完成检查、修改、验证与回滚。",
+    subtitle: "围绕同一个官网持续对话，OpenCMO 官网运营专家在背后调用真实工具完成检查、修改、验证与回滚。",
     currentSite: "当前官网",
     chooseSite: "选择官网",
     addWebsite: "添加官网",
@@ -280,11 +347,12 @@ const websiteOpsCopy = {
     fullAuto: "全自动",
     latestPublish: "最近发布",
     noCompletedPublish: "暂无已完成发布",
-    agentConversation: "AI官网智能体",
+    agentName: "OpenCMO 官网运营专家",
+    agentConversation: "AI官网智能体 · OpenCMO 官网运营专家",
     conversationHint: "围绕同一官网持续追问、修改和验证；工具调用与审计结果会写回对话流。",
     noConversations: "暂无对话",
-    noMessages: "暂无 AI官网智能体消息。",
-    chatPlaceholder: "让 AI官网智能体检查、规划、发布、修改、验证或回滚官网",
+    noMessages: "暂无 OpenCMO 官网运营专家消息。",
+    chatPlaceholder: "让 OpenCMO 官网运营专家检查、规划、发布、修改、验证或回滚官网",
     send: "发送",
     websiteLinks: "官网链接",
     linkCount: "{{count}} 个链接",
@@ -307,7 +375,7 @@ const websiteOpsCopy = {
     corePages: "核心页面",
     aiDraftGoal: "AI 编写",
     aiDraftGoalTitle: "编写需求背景",
-    aiDraftGoalHint: "输入几句基本说明，Hermes 会扩写成结构化的需求背景。生成后你可以再编辑并保存。",
+    aiDraftGoalHint: "输入几句基本说明，OpenCMO 官网运营专家会扩写成结构化的需求背景。生成后你可以再编辑并保存。",
     aiDraftGoalPlaceholder: "例如：我们要给客户托管官网，自动更新 GEO 内容，监控大模型爬虫，并打通企微线索归因。",
     generateGoal: "生成草稿",
     applyingDraft: "生成中...",
@@ -372,8 +440,15 @@ const websiteOpsCopy = {
     unknownVisits: "未知",
     audienceConfidence: "置信度",
     detectedSignals: "识别信号",
+    attributionTitle: "归因链路",
+    attributionSubtitle: "把内容、爬虫/AI 引用、官网访问和企微线索连成可复盘链路。",
+    attributionContent: "内容版本",
+    attributionAI: "AI/爬虫信号",
+    attributionVisits: "官网访问",
+    attributionLeads: "企微线索",
+    attributionNext: "下一步优化",
     tabOverview: "总览",
-    tabAgent: "AI官网智能体",
+    tabAgent: "AI官网智能体 · OpenCMO 官网运营专家",
     tabGenerate: "生成运营",
     tabMonitor: "监控归因",
     tabRollback: "运维回滚",
@@ -387,7 +462,20 @@ const websiteOpsCopy = {
     modelDefault: "默认模型",
     skillEntry: "技能",
     attachImage: "上传图片",
+    attachFile: "上传附件",
     voiceInput: "语音",
+    voiceFinish: "完成",
+    voiceRecording: "录音中，可以自然表达。",
+    voiceListening: "正在收听...",
+    voiceTranscribing: "实时转写中...",
+    voiceStructuring: "正在结构化整理...",
+    voiceDone: "整理完成，可检查后手动发送。",
+    voiceDoneFallback: "已用本地规则清理，可检查后手动发送。",
+    voiceFailed: "语音输入失败，请重试。",
+    voiceUnsupported: "当前浏览器不支持语音输入。",
+    voicePermissionDenied: "麦克风权限被拒绝。",
+    voiceNoSpeech: "没有检测到语音。",
+    voiceStructureFailed: "结构化整理失败，已保留原始转写。",
     brandSpace: "品牌空间",
     emptyAgentTitle: "开始运营这个官网",
     emptyAgentBody: "可以让智能体检查状态、生成优化建议、发布内容，或追问验证结果。",
@@ -400,10 +488,20 @@ function copyText(template: string, values: Record<string, string | number>) {
   return Object.entries(values).reduce((text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)), template);
 }
 
-function MessageBubble({ message }: { message: WebsiteOpsMessage }) {
+function normalizeWebsiteOpsDisplayText(value: string | null | undefined, copy: WebsiteOpsCopy) {
+  return (value ?? "")
+    .replaceAll("Hermes", copy.agentName)
+    .replaceAll("AI官网智能体", copy.agentName)
+    .replaceAll("AI Website Agent", copy.agentName)
+    .replaceAll("OpenCMO Agent", copy.agentName)
+    .replaceAll("OpenCMO Website Ops Reviewer", copy.agentName)
+    .replaceAll("Website Agent", copy.agentName);
+}
+
+function MessageBubble({ message, copy }: { message: WebsiteOpsMessage; copy: WebsiteOpsCopy }) {
   const isTool = message.role === "tool";
   const isUser = message.role === "user";
-  const displayAgent = message.metadata?.channel === "direct_operator" && !isUser ? "OpenCMO Agent" : message.agent;
+  const displayAgent = isUser ? "You" : copy.agentName;
   return (
     <div className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}>
       {!isUser && (
@@ -413,10 +511,10 @@ function MessageBubble({ message }: { message: WebsiteOpsMessage }) {
       )}
       <div className={`max-w-[82%] rounded-md border px-4 py-3 text-sm ${isUser ? "border-slate-900 bg-slate-950 text-white" : "border-slate-200 bg-white text-slate-800"}`}>
         <div className={`mb-1 flex items-center justify-between gap-3 text-xs ${isUser ? "text-slate-300" : "text-slate-500"}`}>
-          <span>{isUser && message.agent === "User" ? "You" : displayAgent}</span>
+          <span>{displayAgent}</span>
           <span>{message.created_at}</span>
         </div>
-        <p className="whitespace-pre-wrap break-words leading-6">{message.content}</p>
+        <p className="whitespace-pre-wrap break-words leading-6">{isUser ? message.content : normalizeWebsiteOpsDisplayText(message.content, copy)}</p>
       </div>
     </div>
   );
@@ -559,7 +657,7 @@ function MiniMetric({ label, value, tone = "slate" }: { label: string; value: st
 function HealthOverview({ copy, bridgeOnline, hermesOnline, scheduleEnabled, monitorAvailable }: { copy: WebsiteOpsCopy; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; monitorAvailable: boolean }) {
   const items = [
     { label: "Bridge", ok: bridgeOnline },
-    { label: "Hermes", ok: hermesOnline },
+    { label: copy.agentName, ok: hermesOnline },
     { label: copy.monitorData, ok: monitorAvailable },
     { label: copy.scheduleHealth, ok: scheduleEnabled },
   ];
@@ -659,7 +757,7 @@ function StrategyBoard({ copy, bridgeOnline, hermesOnline, scheduleEnabled, post
     { title: copy.monitoringRisk, status: bridgeOnline ? copy.healthy : copy.attention, tone: bridgeOnline ? "emerald" : "rose" },
     { title: copy.contentGap, status: posts.length >= 5 ? copy.healthy : copy.attention, tone: posts.length >= 5 ? "emerald" : "amber" },
     { title: copy.rollbackSafety, status: counts.rolledBack || runs.some((run) => run.backup_ref) ? copy.healthy : copy.pending, tone: runs.some((run) => run.backup_ref) ? "emerald" : "slate" },
-    { title: "Hermes", status: hermesOnline ? copy.healthy : copy.attention, tone: hermesOnline ? "emerald" : "rose" },
+    { title: copy.agentName, status: hermesOnline ? copy.healthy : copy.attention, tone: hermesOnline ? "emerald" : "rose" },
   ] as const;
   return (
     <div className="rounded-md border border-slate-200 bg-white p-5">
@@ -696,7 +794,34 @@ function MonitoringDataPanel({ copy, monitorText, monitorDuration, postsDuration
   );
 }
 
-function AnalyticsSection({ copy, posts, runs, monitorText, monitorDuration, postsDuration, audienceMonitor, bridgeOnline, hermesOnline, scheduleEnabled, latestPublished }: { copy: WebsiteOpsCopy; posts: Array<Record<string, unknown>>; runs: WebsiteOpsRun[]; monitorText: string; monitorDuration?: number; postsDuration?: number; audienceMonitor?: WebsiteOpsAudienceMonitor; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; latestPublished?: WebsiteOpsRun }) {
+function AttributionPanel({ copy, attribution }: { copy: WebsiteOpsCopy; attribution?: WebsiteOpsAttribution }) {
+  const summary = attribution?.summary;
+  const recommendations = attribution?.recommendations ?? [];
+  return (
+    <div className="rounded-md border border-slate-200 bg-white p-5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="text-base font-semibold text-slate-950">{copy.attributionTitle}</h2>
+          <p className="mt-1 text-sm text-slate-500">{copy.attributionSubtitle}</p>
+        </div>
+        <span className="rounded-full bg-slate-50 px-2 py-1 text-xs text-slate-600 ring-1 ring-slate-200">{attribution?.loop ?? "content_update -> ai_crawler/reference -> website_visit -> wecom_lead"}</span>
+      </div>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <MiniMetric label={copy.attributionContent} value={summary?.content_versions ?? 0} tone={summary?.content_versions ? "emerald" : "slate"} />
+        <MiniMetric label={copy.attributionAI} value={summary?.ai_crawler_or_reference ?? 0} tone={summary?.ai_crawler_or_reference ? "emerald" : "amber"} />
+        <MiniMetric label={copy.attributionVisits} value={summary?.website_visits ?? 0} tone={summary?.website_visits ? "emerald" : "slate"} />
+        <MiniMetric label={copy.attributionLeads} value={summary?.wecom_leads ?? 0} tone={summary?.wecom_leads ? "emerald" : "amber"} />
+      </div>
+      <div className="mt-4 rounded-md border border-slate-100 p-3">
+        <p className="text-xs font-medium text-slate-500">{copy.attributionNext}</p>
+        <p className="mt-1 text-sm leading-6 text-slate-700">{recommendations[0] ?? "-"}</p>
+      </div>
+    </div>
+  );
+}
+
+
+function AnalyticsSection({ copy, posts, runs, monitorText, monitorDuration, postsDuration, audienceMonitor, attribution, bridgeOnline, hermesOnline, scheduleEnabled, latestPublished }: { copy: WebsiteOpsCopy; posts: Array<Record<string, unknown>>; runs: WebsiteOpsRun[]; monitorText: string; monitorDuration?: number; postsDuration?: number; audienceMonitor?: WebsiteOpsAudienceMonitor; attribution?: WebsiteOpsAttribution; bridgeOnline: boolean; hermesOnline: boolean; scheduleEnabled: boolean; latestPublished?: WebsiteOpsRun }) {
   const monitorAvailable = monitorText !== "-";
   return (
     <section className="mb-6 space-y-6">
@@ -710,6 +835,7 @@ function AnalyticsSection({ copy, posts, runs, monitorText, monitorDuration, pos
         <MonitoringDataPanel copy={copy} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} />
       </div>
       <ContentOpsPanel copy={copy} posts={posts} runs={runs} latestPublished={latestPublished} />
+      <AttributionPanel copy={copy} attribution={attribution} />
       <OpsPipeline copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} latestPublished={latestPublished} monitorAvailable={monitorAvailable} hasRollback={runs.some((run) => Boolean(run.backup_ref) || run.action === "restore_backup")} />
       <StrategyBoard copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} posts={posts} runs={runs} />
     </section>
@@ -769,6 +895,10 @@ export function WebsiteOpsPage() {
   const standalone = !Number.isFinite(routeProjectId);
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
   const [operatorMessage, setOperatorMessage] = useState("");
+  const [pendingMessages, setPendingMessages] = useState<WebsiteOpsMessage[]>([]);
+  const [operatorBusy, setOperatorBusy] = useState(false);
+  const [attachedImages, setAttachedImages] = useState<ChatImageAttachment[]>([]);
+  const [attachedFiles, setAttachedFiles] = useState<ChatFileAttachment[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"overview" | "agent" | "generate" | "monitor" | "rollback" | "evolution">("agent");
@@ -784,6 +914,12 @@ export function WebsiteOpsPage() {
   const [goalSaved, setGoalSaved] = useState(false);
   const [goalDraftOpen, setGoalDraftOpen] = useState(false);
   const [goalDraftBrief, setGoalDraftBrief] = useState("");
+  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "structuring" | "done" | "error">("idle");
+  const [voiceStatus, setVoiceStatus] = useState("");
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const finalTranscriptRef = useRef("");
+  const interimTranscriptRef = useRef("");
+  const manualStopRef = useRef(false);
 
   const queryClient = useQueryClient();
   const projectsQuery = useQuery({ queryKey: ["projects"], queryFn: listProjects });
@@ -794,10 +930,11 @@ export function WebsiteOpsPage() {
 
   const statusQuery = useQuery({ queryKey: ["website-ops-status", projectId], queryFn: () => getWebsiteOpsStatus(projectId as number), enabled: Number.isFinite(projectId), refetchInterval: 30000 });
   const runsQuery = useQuery({ queryKey: ["website-ops-runs", projectId], queryFn: () => listWebsiteOpsRuns(projectId as number), enabled: Number.isFinite(projectId) });
-  const conversationsQuery = useQuery({ queryKey: ["website-ops-conversations", projectId], queryFn: () => listWebsiteOpsConversations(projectId as number), enabled: Number.isFinite(projectId) });
+  const conversationsQuery = useQuery({ queryKey: ["website-ops-conversations", projectId], queryFn: () => listWebsiteOpsConversations(projectId as number), enabled: Number.isFinite(projectId), refetchInterval: operatorBusy ? 2000 : false });
   const conversations = conversationsQuery.data ?? statusQuery.data?.conversations ?? [];
   const activeConversationId = selectedConversationId ?? conversations[0]?.id ?? null;
-  const messagesQuery = useQuery({ queryKey: ["website-ops-messages", projectId, activeConversationId], queryFn: () => listWebsiteOpsMessages(projectId as number, activeConversationId as number), enabled: Number.isFinite(projectId) && activeConversationId != null });
+  const conversationContextReady = conversationsQuery.isFetched || statusQuery.isFetched;
+  const messagesQuery = useQuery({ queryKey: ["website-ops-messages", projectId, activeConversationId], queryFn: () => listWebsiteOpsMessages(projectId as number, activeConversationId as number), enabled: Number.isFinite(projectId) && activeConversationId != null, refetchInterval: operatorBusy ? 2000 : false });
 
   const invalidate = () => {
     if (!Number.isFinite(projectId)) return;
@@ -807,7 +944,103 @@ export function WebsiteOpsPage() {
     if (activeConversationId != null) queryClient.invalidateQueries({ queryKey: ["website-ops-messages", projectId, activeConversationId] });
   };
 
-  const chatMutation = useMutation({ mutationFn: (message: string) => sendWebsiteOpsChat(projectId as number, message, locale, activeConversationId), onSuccess: (result) => { if (result.conversation?.id) setSelectedConversationId(result.conversation.id); setOperatorMessage(""); invalidate(); } });
+  useEffect(() => () => recognitionRef.current?.abort(), []);
+
+  useEffect(() => {
+    setSelectedConversationId(null);
+    setPendingMessages([]);
+    setOperatorBusy(false);
+  }, [projectId]);
+
+  const applyVoiceTranscript = () => {
+    const transcript = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+    setOperatorMessage(transcript);
+  };
+
+  const finishVoiceInput = async () => {
+    const transcript = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+    interimTranscriptRef.current = "";
+    if (!transcript) {
+      setVoiceState("error");
+      setVoiceStatus(copy.voiceNoSpeech);
+      return;
+    }
+    setVoiceState("structuring");
+    setVoiceStatus(copy.voiceStructuring);
+    try {
+      const result = await structureVoiceTranscript(transcript, locale);
+      setOperatorMessage(result.structured_text || transcript);
+      setVoiceState("done");
+      setVoiceStatus(result.fallback ? copy.voiceDoneFallback : copy.voiceDone);
+    } catch {
+      setOperatorMessage(transcript);
+      setVoiceState("error");
+      setVoiceStatus(copy.voiceStructureFailed);
+    }
+  };
+
+  const stopVoiceInput = () => {
+    if (!recognitionRef.current) return;
+    manualStopRef.current = true;
+    recognitionRef.current.stop();
+    setVoiceStatus(copy.voiceStructuring);
+  };
+
+  const startVoiceInput = () => {
+    if (operatorBusy || voiceState === "structuring") return;
+    const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (!Recognition) {
+      setVoiceState("error");
+      setVoiceStatus(copy.voiceUnsupported);
+      return;
+    }
+    finalTranscriptRef.current = "";
+    interimTranscriptRef.current = "";
+    manualStopRef.current = false;
+    const recognition = new Recognition();
+    recognitionRef.current = recognition;
+    recognition.lang = normalizeSpeechLocale(locale);
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        const alternative = result?.[0];
+        if (!result || !alternative) continue;
+        const chunk = alternative.transcript;
+        if (result.isFinal) {
+          finalTranscriptRef.current = `${finalTranscriptRef.current} ${chunk}`.trim();
+        } else {
+          interim += chunk;
+        }
+      }
+      interimTranscriptRef.current = interim.trim();
+      applyVoiceTranscript();
+      setVoiceStatus(copy.voiceTranscribing);
+    };
+    recognition.onerror = (event) => {
+      setVoiceState("error");
+      setVoiceStatus(event.error === "not-allowed" ? copy.voicePermissionDenied : copy.voiceFailed);
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      if (manualStopRef.current) void finishVoiceInput();
+    };
+    try {
+      recognition.start();
+      setVoiceState("recording");
+      setVoiceStatus(copy.voiceRecording);
+      setOperatorMessage("");
+    } catch {
+      setVoiceState("error");
+      setVoiceStatus(copy.voiceFailed);
+    }
+  };
+
+  const voiceBusy = voiceState === "recording" || voiceState === "structuring";
+
+  const chatMutation = useMutation({ mutationFn: (message: string) => sendWebsiteOpsChat(projectId as number, message, locale, activeConversationId), onSuccess: (result) => { if (result.conversation?.id) setSelectedConversationId(result.conversation.id); setOperatorMessage(""); setAttachedImages([]); setAttachedFiles([]); setVoiceState("idle"); setVoiceStatus(""); invalidate(); }, onError: () => { setOperatorBusy(false); setPendingMessages((items) => items.map((item) => item.role === "assistant" ? { ...item, content: "发送失败，请稍后重试。", metadata: { ...item.metadata, pending: false, error: true } } : item)); } });
   const rollbackMutation = useMutation({ mutationFn: (runId: number) => rollbackWebsiteOpsRun(projectId as number, runId), onSuccess: invalidate });
   const actionMutation = useMutation({ mutationFn: (action: string) => runWebsiteOpsAction(projectId as number, action, { locale }), onSuccess: invalidate });
 
@@ -817,7 +1050,29 @@ export function WebsiteOpsPage() {
   const bridgeOnline = Boolean(statusQuery.data?.bridge?.ok);
   const hermesOnline = Boolean(statusQuery.data?.hermes?.ok);
   const runs = runsQuery.data ?? statusQuery.data?.recent_runs ?? [];
-  const messages = messagesQuery.data ?? [];
+  const loadedMessages = messagesQuery.data ?? [];
+  const messages = useMemo(() => {
+    if (!pendingMessages.length) return loadedMessages;
+    const loadedKeys = new Set(loadedMessages.map((item) => `${item.role}\n${item.content}`));
+    return [
+      ...loadedMessages,
+      ...pendingMessages.filter((item) => !loadedKeys.has(`${item.role}\n${item.content}`)),
+    ];
+  }, [loadedMessages, pendingMessages]);
+
+  useEffect(() => {
+    if (!pendingMessages.length || !loadedMessages.length) return;
+    const pendingUser = pendingMessages.find((item) => item.role === "user");
+    if (!pendingUser) return;
+    const userIndex = loadedMessages.findIndex((item) => item.role === "user" && item.content === pendingUser.content);
+    if (userIndex < 0) return;
+    const hasAssistantAfterUser = loadedMessages.slice(userIndex + 1).some((item) => item.role === "assistant" || item.role === "tool");
+    if (hasAssistantAfterUser) {
+      setPendingMessages([]);
+      setOperatorBusy(false);
+    }
+  }, [loadedMessages, pendingMessages]);
+
   const latestConversation = conversations[0];
   const scheduleJob = statusQuery.data?.schedule?.job ?? null;
   const latestPublished = useMemo(() => runs.find((run) => run.action === "publish_post" && run.status === "completed"), [runs]);
@@ -825,6 +1080,7 @@ export function WebsiteOpsPage() {
   const postsDuration = bridgeDuration(statusQuery.data?.posts);
   const scheduleEnabled = Boolean(scheduleJob?.enabled);
   const audienceMonitor = statusQuery.data?.audience_monitor;
+  const attribution = statusQuery.data?.attribution;
   const activeTaskCount = runs.filter((run) => run.status === "running" || run.status === "queued").length;
   const pendingTaskCount = runs.filter((run) => run.status === "queued").length;
   const websiteTabs = [
@@ -905,10 +1161,78 @@ export function WebsiteOpsPage() {
     event.target.value = "";
   };
 
+  const handleChatImageAttachment = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []).filter((file) => file.type.startsWith("image/"));
+    if (files.length) {
+      setAttachedImages(files.map((file) => ({ name: file.name, type: file.type || "image/*", size: file.size })));
+    }
+    event.target.value = "";
+  };
+
+  const handleChatFileAttachment = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []).filter((file) => !file.type.startsWith("image/"));
+    const attachments = await Promise.all(files.map(async (file) => ({
+      name: file.name,
+      type: file.type || "application/octet-stream",
+      size: file.size,
+      textPreview: file.type.startsWith("text/") || /\.(txt|md|markdown|json|csv)$/i.test(file.name) ? (await file.text()).slice(0, 6000) : "",
+    })));
+    if (attachments.length) {
+      setAttachedFiles(attachments);
+    }
+    event.target.value = "";
+  };
+
+  const clearChatImageAttachment = (name: string) => {
+    setAttachedImages((items) => items.filter((item) => item.name !== name));
+  };
+
+  const clearChatFileAttachment = (name: string) => {
+    setAttachedFiles((items) => items.filter((item) => item.name !== name));
+  };
   const submitChat = () => {
     const message = operatorMessage.trim();
-    if (!message || chatMutation.isPending) return;
-    chatMutation.mutate(message);
+    if (!message || chatMutation.isPending || !conversationContextReady || !Number.isFinite(projectId)) return;
+    const imageContext = attachedImages.length ? "\n\n[图片附件]\n" + attachedImages.map((item) => "- " + item.name + " (" + item.type + ", " + Math.round(item.size / 1024) + " KB)").join("\n") : "";
+    const fileContext = attachedFiles.length ? "\n\n[文件附件]\n" + attachedFiles.map((item) => "- " + item.name + " (" + item.type + ", " + Math.round(item.size / 1024) + " KB)" + (item.textPreview ? "\n" + item.textPreview : "")).join("\n") : "";
+    const fullMessage = message + imageContext + fileContext;
+    const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const tempBase = -Date.now();
+    setPendingMessages([
+      {
+        id: tempBase,
+        conversation_id: activeConversationId ?? 0,
+        project_id: projectId as number,
+        run_id: null,
+        role: "user",
+        agent: "You",
+        content: fullMessage,
+        metadata: { pending: true },
+        created_at: now,
+      },
+      {
+        id: tempBase - 1,
+        conversation_id: activeConversationId ?? 0,
+        project_id: projectId as number,
+        run_id: null,
+        role: "assistant",
+        agent: copy.agentName,
+        content: "思考中，正在连接官网运营通道...",
+        metadata: { pending: true },
+        created_at: now,
+      },
+    ]);
+    setOperatorBusy(true);
+    setOperatorMessage("");
+    setAttachedImages([]);
+    setAttachedFiles([]);
+    setVoiceState("idle");
+    setVoiceStatus("");
+    chatMutation.mutate(fullMessage);
+    window.setTimeout(() => {
+      queryClient.invalidateQueries({ queryKey: ["website-ops-conversations", projectId] });
+      if (activeConversationId != null) queryClient.invalidateQueries({ queryKey: ["website-ops-messages", projectId, activeConversationId] });
+    }, 800);
   };
 
   if (standalone && defaultProjectQuery.isLoading) return <div className="flex min-h-[420px] items-center justify-center text-sm text-slate-500">{copy.loading}</div>;
@@ -966,45 +1290,70 @@ export function WebsiteOpsPage() {
       {activeTab === "overview" && <>
       <section className="mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-md border border-slate-200 bg-white p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-500">Bridge</p>{bridgeOnline ? <CheckCircle2 className="text-emerald-600" size={18} /> : <XCircle className="text-rose-600" size={18} />}</div><p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(bridgeOnline ? "online" : "offline")}`}>{bridgeOnline ? "online" : "offline"}</p></div>
-        <div className="rounded-md border border-slate-200 bg-white p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-500">Hermes</p><Bot size={18} className={hermesOnline ? "text-emerald-600" : "text-rose-600"} /></div><p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(hermesOnline ? "online" : "offline")}`}>{hermesOnline ? "online" : "offline"}</p></div>
+        <div className="rounded-md border border-slate-200 bg-white p-4"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium text-slate-500">{copy.agentName}</p><Bot size={18} className={hermesOnline ? "text-emerald-600" : "text-rose-600"} /></div><p className={`mt-3 inline-flex rounded-full px-2 py-1 text-xs ring-1 ${statusTone(hermesOnline ? "online" : "offline")}`}>{hermesOnline ? "online" : "offline"}</p></div>
         <div className="rounded-md border border-slate-200 bg-white p-4"><p className="text-xs font-medium text-slate-500">Autopilot</p><p className="mt-3 inline-flex rounded-full bg-slate-950 px-2 py-1 text-xs text-white">{copy.fullAuto}</p><p className="mt-2 text-xs text-slate-500">{statusQuery.data?.autopilot?.loop ?? "monitor_to_publish"}</p></div>
         <div className="rounded-md border border-slate-200 bg-white p-4"><p className="text-xs font-medium text-slate-500">{copy.latestPublish}</p><p className="mt-3 truncate text-sm font-medium text-slate-900">{latestPublished ? asText(latestPublished.payload?.slug) : copy.noCompletedPublish}</p><p className="mt-1 text-xs text-slate-500">{latestPublished?.created_at ?? "-"}</p></div>
       </section>
 
-      <AnalyticsSection copy={copy} posts={posts} runs={runs} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} latestPublished={latestPublished} />
+      <AnalyticsSection copy={copy} posts={posts} runs={runs} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} attribution={attribution} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} latestPublished={latestPublished} />
       </>}
 
       {activeTab === "agent" && <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
         <section className="min-w-0 space-y-6">
           <div className="rounded-md border border-slate-200 bg-white">
-            <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 md:flex-row md:items-center md:justify-between"><div><div className="flex items-center gap-2"><MessageSquare size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.agentConversation}</h2></div><p className="mt-1 text-sm text-slate-500">{latestConversation?.summary || copy.conversationHint}</p></div><select value={activeConversationId ?? ""} onChange={(event) => setSelectedConversationId(Number(event.target.value) || null)} className="rounded-md border border-slate-200 px-3 py-2 text-sm">{conversations.length === 0 && <option value="">{copy.noConversations}</option>}{conversations.map((conversation: WebsiteOpsConversation) => <option key={conversation.id} value={conversation.id}>#{conversation.id} {conversation.status} - {conversation.title}</option>)}</select></div>
-            <div className="max-h-[620px] space-y-4 overflow-y-auto bg-slate-50 px-5 py-5">{messages.length === 0 ? <div className="rounded-md border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">{copy.noMessages}</div> : messages.map((message) => <MessageBubble key={message.id} message={message} />)}</div>
+            <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 md:flex-row md:items-center md:justify-between"><div><div className="flex items-center gap-2"><MessageSquare size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.agentConversation}</h2></div><p className="mt-1 text-sm text-slate-500">{normalizeWebsiteOpsDisplayText(latestConversation?.summary, copy) || copy.conversationHint}</p></div><select value={activeConversationId ?? ""} onChange={(event) => setSelectedConversationId(Number(event.target.value) || null)} className="rounded-md border border-slate-200 px-3 py-2 text-sm">{conversations.length === 0 && <option value="">{copy.noConversations}</option>}{conversations.map((conversation: WebsiteOpsConversation) => <option key={conversation.id} value={conversation.id}>#{conversation.id} {conversation.status} - {normalizeWebsiteOpsDisplayText(conversation.title, copy)}</option>)}</select></div>
+            <div className="max-h-[620px] space-y-4 overflow-y-auto bg-slate-50 px-5 py-5">{messages.length === 0 ? <div className="rounded-md border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">{copy.noMessages}</div> : messages.map((message) => <MessageBubble key={message.id} message={message} copy={copy} />)}</div>
             <div className="border-t border-slate-200 p-4">
               <div className="rounded-md border border-slate-200 bg-white p-2 focus-within:border-slate-400">
+                {voiceStatus ? (
+                  <div className="mb-2 flex items-center justify-between gap-3 rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                    <span className={voiceState === "error" ? "text-rose-600" : voiceState === "recording" ? "text-indigo-600" : "text-slate-500"}>
+                      {voiceStatus}
+                    </span>
+                    {voiceState === "recording" ? (
+                      <button type="button" onClick={stopVoiceInput} className="inline-flex items-center gap-1 rounded-md bg-slate-950 px-2 py-1 font-medium text-white">
+                        <Wand2 size={13} /> {copy.voiceFinish}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {attachedImages.length ? <div className="mb-2 flex flex-wrap gap-2 px-2">{attachedImages.map((item) => <span key={item.name} className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700"><Paperclip size={12} />{item.name}<button type="button" onClick={() => clearChatImageAttachment(item.name)} className="rounded-sm p-0.5 text-slate-500 hover:bg-white hover:text-slate-900" aria-label={copy.cancel}><X size={12} /></button></span>)}</div> : null}
+                {attachedFiles.length ? <div className="mb-2 flex flex-wrap gap-2 px-2">{attachedFiles.map((item) => <span key={item.name} className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700"><Paperclip size={12} />{item.name}<button type="button" onClick={() => clearChatFileAttachment(item.name)} className="rounded-sm p-0.5 text-slate-500 hover:bg-white hover:text-slate-900" aria-label={copy.cancel}><X size={12} /></button></span>)}</div> : null}
                 <textarea
                   value={operatorMessage}
                   onChange={(event) => setOperatorMessage(event.target.value)}
                   onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submitChat(); } }}
-                  placeholder={copy.chatPlaceholder}
+                  placeholder={voiceState === "recording" ? copy.voiceListening : copy.chatPlaceholder}
                   rows={3}
-                  className="w-full resize-none border-0 px-2 py-2 text-sm leading-6 outline-none"
+                  disabled={voiceState === "structuring"}
+                  className="w-full resize-none border-0 px-2 py-2 text-sm leading-6 outline-none disabled:opacity-50"
                 />
                 <div className="flex flex-col gap-2 border-t border-slate-100 pt-2 md:flex-row md:items-center md:justify-between">
                   <div className="flex flex-wrap items-center gap-2">
                     <button type="button" className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Bot size={14} /> {copy.agentConversation}</button>
                     <button type="button" className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Sparkles size={14} /> {copy.modelDefault}</button>
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Paperclip size={14} /> {copy.attachImage}<input type="file" accept="image/*" className="sr-only" /></label>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Paperclip size={14} /> {copy.attachImage}<input type="file" accept="image/*" multiple onChange={handleChatImageAttachment} className="sr-only" /></label>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Paperclip size={14} /> {copy.attachFile}<input type="file" multiple onChange={handleChatFileAttachment} className="sr-only" /></label>
                     <button type="button" className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"><Sparkles size={14} /> {copy.skillEntry}</button>
                     <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"><Globe2 size={14} /> {copy.brandSpace}: {activeProject?.brand_name ?? copy.chooseSite}</span>
                     <span className="inline-flex items-center rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-700 ring-1 ring-emerald-200">{copy.currentPolicy}</span>
                   </div>
                   <div className="flex items-center justify-end gap-2">
-                    <button type="button" className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50" title={copy.voiceInput}><Mic size={16} /></button>
-                    <button onClick={submitChat} disabled={chatMutation.isPending || !operatorMessage.trim()} className="inline-flex h-9 items-center gap-2 rounded-md bg-slate-950 px-4 text-sm font-medium text-white disabled:opacity-50"><Send size={16} /> {copy.send}</button>
+                    <button
+                      type="button"
+                      onClick={voiceState === "recording" ? stopVoiceInput : startVoiceInput}
+                      disabled={operatorBusy || voiceState === "structuring"}
+                      className={`inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 hover:bg-slate-50 disabled:opacity-50 ${voiceState === "recording" ? "bg-indigo-600 text-white" : "text-slate-700"}`}
+                      title={voiceState === "recording" ? copy.voiceFinish : copy.voiceInput}
+                      aria-label={voiceState === "recording" ? copy.voiceFinish : copy.voiceInput}
+                    >
+                      {voiceState === "recording" ? <MicOff size={16} /> : <Mic size={16} />}
+                    </button>
+                    <button onClick={submitChat} disabled={operatorBusy || voiceBusy || !conversationContextReady || !operatorMessage.trim()} className="inline-flex h-9 items-center gap-2 rounded-md bg-slate-950 px-4 text-sm font-medium text-white disabled:opacity-50"><Send size={16} /> {copy.send}</button>
                   </div>
                 </div>
               </div>
-              {chatMutation.error ? <p className="mt-2 text-sm text-rose-600">{String(chatMutation.error)}</p> : null}
+              {chatMutation.error && !operatorBusy ? <p className="mt-2 text-sm text-rose-600">{String(chatMutation.error)}</p> : null}
             </div>
           </div>
           <WebsiteLinkList posts={posts} copy={copy} />
@@ -1044,7 +1393,7 @@ export function WebsiteOpsPage() {
         <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><RefreshCw size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.automationSettings}</h2></div><p className="mb-4 text-sm leading-6 text-slate-500">{copy.automationHint}</p><label className="block text-sm font-medium text-slate-700">{copy.contentDirection}<textarea value={contentDirection} onChange={(event) => setContentDirection(event.target.value)} rows={8} placeholder={copy.contentDirectionPlaceholder} className="mt-2 w-full resize-none rounded-md border border-slate-200 px-3 py-2 text-sm leading-6" /></label><button onClick={() => automationMutation.mutate()} disabled={automationMutation.isPending} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"><RefreshCw size={15} /> {automationMutation.isPending ? copy.savingAutomation : copy.saveAutomation}</button></div>
       </div>}
 
-      {activeTab === "monitor" && <div className="space-y-6"><MonitoringDataPanel copy={copy} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} /><WebsiteLinkList posts={posts} copy={copy} /></div>}
+      {activeTab === "monitor" && <div className="space-y-6"><MonitoringDataPanel copy={copy} monitorText={monitorText} monitorDuration={monitorDuration} postsDuration={postsDuration} audienceMonitor={audienceMonitor} /><AttributionPanel copy={copy} attribution={attribution} /><WebsiteLinkList posts={posts} copy={copy} /></div>}
       {activeTab === "rollback" && <div className="rounded-md border border-slate-200 bg-white p-5"><div className="mb-3 flex items-center gap-2"><Activity size={18} /><h2 className="text-base font-semibold text-slate-950">{copy.runs}</h2></div><div>{runs.map((run) => <RunRow key={run.id} run={run} onRollback={(runId) => rollbackMutation.mutate(runId)} copy={copy} />)}{runs.length === 0 && <p className="py-6 text-center text-sm text-slate-500">{copy.noRuns}</p>}</div></div>}
       {activeTab === "evolution" && <div className="space-y-6"><OpsPipeline copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} latestPublished={latestPublished} monitorAvailable={monitorText !== "-"} hasRollback={runs.some((run) => Boolean(run.backup_ref) || run.action === "restore_backup")} /><StrategyBoard copy={copy} bridgeOnline={bridgeOnline} hermesOnline={hermesOnline} scheduleEnabled={scheduleEnabled} posts={posts} runs={runs} /></div>}
 

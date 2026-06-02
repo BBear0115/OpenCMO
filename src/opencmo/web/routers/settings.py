@@ -15,8 +15,8 @@ import os
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from opencmo import storage
-from opencmo.web.auth import get_request_account_id, normalize_external_https_url
+from opencmo import llm, storage
+from opencmo.web.auth import get_request_account_id, is_admin_request, normalize_external_https_url
 
 router = APIRouter(prefix="/api/v1")
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ def _mask_key(key: str) -> str:
 
 
 _ALL_SETTING_KEYS: tuple[str, ...] = (
-    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENCMO_MODEL_DEFAULT",
+    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENCMO_MODEL_DEFAULT", "OPENCMO_MODEL_CALL_MODE",
     # Reddit
     "REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET", "REDDIT_USERNAME", "REDDIT_PASSWORD",
     "OPENCMO_AUTO_PUBLISH",
@@ -70,6 +70,9 @@ async def api_v1_settings_get(request: Request):
     api_key = await get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
     base_url = await get("OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL", "")
     model = await get("OPENCMO_MODEL_DEFAULT") or os.environ.get("OPENCMO_MODEL_DEFAULT", "")
+    model_call_mode = llm.normalize_model_call_mode(
+        await get("OPENCMO_MODEL_CALL_MODE") or os.environ.get("OPENCMO_MODEL_CALL_MODE")
+    )
     # Reddit
     reddit_cid = await get("REDDIT_CLIENT_ID")
     reddit_secret = await get("REDDIT_CLIENT_SECRET")
@@ -110,6 +113,8 @@ async def api_v1_settings_get(request: Request):
 
     # System SMTP is considered active when the current account hasn't
     # configured its own SMTP credentials, but the admin account / env has.
+    model_usage_today = await storage.get_daily_llm_usage(account_id)
+
     user_smtp_configured = bool(smtp_host and smtp_user and smtp_pass)
     system_smtp_active = False
     if not user_smtp_configured:
@@ -123,6 +128,8 @@ async def api_v1_settings_get(request: Request):
         "api_key_masked": _mask_key(api_key),
         "base_url": base_url,
         "model": model,
+        "model_call_mode": model_call_mode,
+        "model_usage_today": model_usage_today,
         # Reddit
         "reddit_configured": bool(reddit_cid and reddit_secret and reddit_user and reddit_pass),
         "reddit_username": reddit_user,
@@ -192,6 +199,17 @@ async def api_v1_settings_save(request: Request):
                     {"error": str(exc), "error_code": "invalid_setting"},
                     status_code=422,
                 )
+        if key == "OPENCMO_MODEL_CALL_MODE":
+            val = llm.normalize_model_call_mode(val)
+            account = await storage.get_account(account_id)
+            if val == "byok" and not llm.plan_allows_byok((account or {}).get("plan")):
+                return JSONResponse(
+                    {
+                        "error": "BYOK model access requires a Pro, Ultra, or Enterprise account.",
+                        "error_code": "model_mode_not_allowed",
+                    },
+                    status_code=403,
+                )
         if val:
             await storage.set_account_setting(account_id, key, val)
             # Keep env var in sync for the legacy global cascade. Only the
@@ -201,7 +219,7 @@ async def api_v1_settings_save(request: Request):
                 admin_id = await storage.get_admin_account_id()
             except Exception:
                 admin_id = None
-            if admin_id is not None and int(admin_id) == int(account_id):
+            if admin_id is not None and int(admin_id) == int(account_id) and is_admin_request(request):
                 os.environ[key] = val
         else:
             await storage.delete_account_setting(account_id, key)
@@ -209,6 +227,6 @@ async def api_v1_settings_save(request: Request):
                 admin_id = await storage.get_admin_account_id()
             except Exception:
                 admin_id = None
-            if admin_id is not None and int(admin_id) == int(account_id):
+            if admin_id is not None and int(admin_id) == int(account_id) and is_admin_request(request):
                 os.environ.pop(key, None)
     return JSONResponse({"ok": True})

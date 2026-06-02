@@ -1239,7 +1239,7 @@ async def _shutdown_runtime_services():
 
 # Keys that can be injected from the X-User-Keys header
 _INJECTABLE_KEYS = frozenset({
-    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENCMO_MODEL_DEFAULT",
+    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENCMO_MODEL_DEFAULT", "OPENCMO_MODEL_CALL_MODE",
     "TAVILY_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_AI_API_KEY",
     "PAGESPEED_API_KEY", "GOOGLE_GSC_CREDENTIALS", "GOOGLE_GSC_SITE_URL",
     "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY",
@@ -1660,7 +1660,16 @@ def _admin_allowed(request: Request) -> bool:
 async def api_v1_admin_summary(request: Request):
     if not _admin_allowed(request):
         return JSONResponse({"error": "Forbidden"}, status_code=403)
-    return JSONResponse(await storage.get_admin_summary())
+    summary = await storage.get_admin_summary()
+    summary["llm_usage"] = await storage.summarize_llm_usage(days=7, limit=10)
+    return JSONResponse(summary)
+
+
+@app.get("/api/v1/admin/users")
+async def api_v1_admin_users(request: Request, page: int = 1, page_size: int = 20, q: str = ""):
+    if not _admin_allowed(request):
+        return JSONResponse({"error": "Forbidden"}, status_code=403)
+    return JSONResponse(await storage.list_admin_users(page=page, page_size=page_size, query=q))
 
 
 @app.post("/api/v1/admin/accounts/{account_id}/disable")
@@ -1740,6 +1749,7 @@ from opencmo.web.routers.projects import router as projects_router
 from opencmo.web.routers.quick_actions import router as quick_actions_router
 from opencmo.web.routers.report import router as report_router
 from opencmo.web.routers.settings import router as settings_router
+from opencmo.web.routers.skills import router as skills_router
 from opencmo.web.routers.site import router as site_router
 from opencmo.web.routers.tasks import router as tasks_router
 
@@ -1755,6 +1765,7 @@ app.include_router(tasks_router)
 app.include_router(chat_router)
 app.include_router(settings_router)
 app.include_router(site_router)
+app.include_router(skills_router)
 app.include_router(report_router)
 app.include_router(events_router)
 app.include_router(brand_kit_router)

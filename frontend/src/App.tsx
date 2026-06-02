@@ -25,6 +25,8 @@ import { ProjectMonitorsPage } from "./pages/ProjectMonitorsPage";
 import { GitHubLeadsPage } from "./pages/GitHubLeadsPage";
 import { ContentPage } from "./pages/ContentPage";
 import { WebsiteOpsPage } from "./pages/WebsiteOpsPage";
+import { AgentsPage } from "./pages/AgentsPage";
+import { SkillsPage } from "./pages/SkillsPage";
 import { useAuth } from "./components/auth/useAuth";
 
 // Heavy pages lazy-loaded: Three.js graph, react-markdown reports/chat, recharts performance
@@ -149,6 +151,8 @@ function AppRoutes() {
                   <Route path="/workspace" element={<LegacyWorkspaceRedirect />} />
                   <Route path="/approvals" element={<ApprovalsPage />} />
                   <Route path="/website-ops" element={<WebsiteOpsPage />} />
+                  <Route path="/agents" element={<AgentsPage />} />
+                  <Route path="/skills" element={<SkillsPage />} />
                   <Route path="/projects/:id" element={<ProjectPage />} />
                   <Route path="/projects/:id/reports" element={<ReportsPage />} />
                   <Route path="/projects/:id/content" element={<ContentPage />} />

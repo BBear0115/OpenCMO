@@ -63,6 +63,13 @@ _ENV_PRIORITY_KEYS = frozenset({
     "OPENAI_BASE_URL",
     "OPENCMO_MODEL_DEFAULT",
 })
+_MODEL_CALL_MODE_KEY = "OPENCMO_MODEL_CALL_MODE"
+_MODEL_CALL_MODES = frozenset({"platform_credit", "byok"})
+_MODEL_CREDENTIAL_KEYS = frozenset({
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENCMO_MODEL_DEFAULT",
+})
 _ACCOUNT_SCOPED_SECRET_KEYS = frozenset({
     "REDDIT_CLIENT_ID",
     "REDDIT_CLIENT_SECRET",
@@ -73,6 +80,24 @@ _ACCOUNT_SCOPED_SECRET_KEYS = frozenset({
     "TWITTER_ACCESS_TOKEN",
     "TWITTER_ACCESS_SECRET",
 })
+
+
+class LLMAccessError(RuntimeError):
+    """Raised when account plan, mode, or quota prevents an LLM call."""
+
+
+_BYOK_ALLOWED_PLANS = frozenset({"pro", "ultra", "enterprise"})
+
+
+def _free_daily_llm_token_limit() -> int:
+    try:
+        return int(os.environ.get("OPENCMO_FREE_DAILY_LLM_TOKENS", "20000"))
+    except ValueError:
+        return 20000
+
+
+def plan_allows_byok(plan: str | None) -> bool:
+    return str(plan or "").strip().lower() in _BYOK_ALLOWED_PLANS
 
 # ---------------------------------------------------------------------------
 # ContextVar — per-request key isolation (asyncio Task-local)
@@ -159,41 +184,53 @@ def get_current_account_settings() -> dict[str, str]:
 
 
 
+def normalize_model_call_mode(value: str | None) -> str:
+    """Return the supported model call mode, defaulting to platform Credit."""
+    normalized = (value or "").strip().lower()
+    return normalized if normalized in _MODEL_CALL_MODES else "platform_credit"
+
+
+def _get_model_call_mode_sync() -> str:
+    request = _request_keys.get({})
+    account_settings = _current_account_settings.get({})
+    return normalize_model_call_mode(
+        request.get(_MODEL_CALL_MODE_KEY)
+        or account_settings.get(_MODEL_CALL_MODE_KEY)
+        or os.environ.get(_MODEL_CALL_MODE_KEY)
+    )
+
+
+def _should_use_platform_model_credentials(name: str) -> bool:
+    return name in _MODEL_CREDENTIAL_KEYS and _get_model_call_mode_sync() == "platform_credit"
+
+
 # ---------------------------------------------------------------------------
 # Key resolution — ContextVar > env/.env > DB for router defaults
 # ---------------------------------------------------------------------------
 
 
 def get_key(name: str, default: str | None = None) -> str | None:
-    """Get a configuration key value with proper isolation.
+    """Get a configuration key value with proper isolation."""
+    if name == _MODEL_CALL_MODE_KEY:
+        return _get_model_call_mode_sync()
 
-    Resolution order:
-        1. ContextVar (per-request BYOK keys)
-        2. Per-account settings snapshot bound by middleware
-        3. os.environ (from .env or system)
-        4. ``default``
+    use_platform_model = _should_use_platform_model_credentials(name)
 
-    Note: the legacy global ``settings`` table is NOT consulted here because
-    this function is synchronous. ``get_key_async`` performs that DB read.
-    """
-    # 1. ContextVar (per-request)
     request = _request_keys.get({})
-    val = request.get(name)
-    if val:
-        return val
+    if not use_platform_model:
+        val = request.get(name)
+        if val:
+            return val
 
-    # 2. Snapshot of the active account's account_settings rows (sync-safe)
     account_settings = _current_account_settings.get({})
-    val = account_settings.get(name)
-    if val:
-        return val
+    if not use_platform_model:
+        val = account_settings.get(name)
+        if val:
+            return val
 
-    # 3. Sensitive account-scoped secrets must fail closed to avoid
-    # cross-account credential bleed through process-global env.
     if name in _ACCOUNT_SCOPED_SECRET_KEYS:
         return default
 
-    # 4. os.environ
     val = os.environ.get(name)
     if val:
         return val
@@ -202,33 +239,26 @@ def get_key(name: str, default: str | None = None) -> str | None:
 
 
 async def get_key_async(name: str, default: str | None = None) -> str | None:
-    """Get a configuration key with multi-tenant DB fallback (async version).
+    """Get a configuration key with multi-tenant DB fallback."""
+    if name == _MODEL_CALL_MODE_KEY:
+        return _get_model_call_mode_sync()
 
-    Resolution order:
-        1. ContextVar (per-request BYOK keys)
-        2. Per-account settings snapshot bound by middleware
-        3. ``account_settings`` row keyed off the current account_id ContextVar
-        4. os.environ (router-default keys are checked here early via
-           ``_ENV_PRIORITY_KEYS``; all other keys hit env at step 6)
-        5. System-level fallback (admin account row → legacy ``settings`` table)
-        6. os.environ (final fallback)
-        7. ``default``
-    """
-    # 1. ContextVar (per-request)
+    use_platform_model = _should_use_platform_model_credentials(name)
+
     request = _request_keys.get({})
-    val = request.get(name)
-    if val:
-        return val
+    if not use_platform_model:
+        val = request.get(name)
+        if val:
+            return val
 
-    # 2. Snapshot of the active account's account_settings rows
     account_settings = _current_account_settings.get({})
-    val = account_settings.get(name)
-    if val:
-        return val
+    if not use_platform_model:
+        val = account_settings.get(name)
+        if val:
+            return val
 
-    # 3. Live DB lookup for the bound account, in case the snapshot is empty
     account_id = _current_account_id.get(None)
-    if account_id:
+    if account_id and not use_platform_model:
         try:
             from opencmo import storage
             val = await storage.get_account_setting(account_id, name)
@@ -237,26 +267,22 @@ async def get_key_async(name: str, default: str | None = None) -> str | None:
         except Exception:
             pass
 
-    # 4. Sensitive account-scoped secrets must not fall through to system/env.
     if name in _ACCOUNT_SCOPED_SECRET_KEYS:
         return default
 
-    # 5. For core router defaults, prefer env/.env over persisted DB settings.
     if name in _ENV_PRIORITY_KEYS:
         val = os.environ.get(name)
         if val:
             return val
 
-    # 6. System fallback (admin account → legacy settings table)
     try:
         from opencmo import storage
         val = await storage.get_system_setting(name)
         if val:
             return val
     except Exception:
-        pass  # DB may not be initialized yet
+        pass
 
-    # 7. os.environ
     val = os.environ.get(name)
     if val:
         return val
@@ -385,33 +411,17 @@ async def chat_completion(
     timeout: float | None = None,
     model_override: str | None = None,
 ) -> str:
-    """Unified LLM chat completion call with automatic retry.
-
-    Args:
-        system: System prompt.
-        user: User prompt.
-        temperature: Sampling temperature.
-        timeout: Optional timeout in seconds.
-        model_override: Override the model name (skips get_model lookup).
-
-    Returns:
-        The assistant's response content as a string.
-    """
-    client = await get_openai_client()
+    """Unified LLM chat completion call with automatic retry."""
     model = model_override or await get_model()
-
-    def make_coro():
-        return client.chat.completions.create(
-            model=model,
-            temperature=temperature,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        )
-
-    resp = await _call_with_retry(make_coro, timeout=timeout)
-    return _extract_content(resp)
+    return await chat_completion_messages(
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        temperature=temperature,
+        timeout=timeout,
+        model_override=model,
+    )
 
 
 def _extract_content(resp: Any) -> str:
@@ -428,6 +438,85 @@ def _extract_content(resp: Any) -> str:
     return content.strip()
 
 
+def _token_usage(resp: Any) -> tuple[int, int, int]:
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return 0, 0, 0
+    prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+    completion = int(getattr(usage, "completion_tokens", 0) or 0)
+    total = int(getattr(usage, "total_tokens", 0) or 0)
+    return prompt, completion, total
+
+
+
+async def _account_plan(account_id: int | None) -> str:
+    if not account_id:
+        return ""
+    try:
+        from opencmo import storage
+        account = await storage.get_account(account_id)
+        return str((account or {}).get("plan") or "")
+    except Exception:
+        return ""
+
+
+async def _validate_model_access(*, provider_source: str, model: str, role: str) -> None:
+    """Enforce model mode and plan policy before making provider calls."""
+    account_id = get_current_account_id()
+    mode = _get_model_call_mode_sync()
+    plan = await _account_plan(account_id)
+    if provider_source == "byok":
+        if not plan_allows_byok(plan):
+            raise LLMAccessError("BYOK model access requires a Pro, Ultra, or Enterprise account.")
+        if not await get_key_async("OPENAI_API_KEY"):
+            raise LLMAccessError("BYOK mode is enabled but no model API key is configured.")
+
+    if provider_source == "platform" and str(plan or "free_trial") == "free_trial":
+        from opencmo import storage
+        usage = await storage.get_daily_llm_usage(account_id)
+        limit = _free_daily_llm_token_limit()
+        if limit > 0 and int(usage.get("total_tokens") or 0) >= limit:
+            raise LLMAccessError(
+                f"Platform Credit daily token quota exceeded for free account: {usage.get('total_tokens', 0)}/{limit} tokens."
+            )
+
+def _provider_source(*, api_key_override: str | None, base_url_override: str | None) -> str:
+    if api_key_override is not None or base_url_override is not None:
+        return "ai_model"
+    return "byok" if _get_model_call_mode_sync() == "byok" else "platform"
+
+
+async def _record_llm_call_safe(
+    *,
+    role: str,
+    model: str,
+    provider_source: str,
+    ai_model_id: int | None,
+    status: str,
+    resp: Any | None = None,
+    error: Exception | None = None,
+) -> None:
+    try:
+        from opencmo import storage
+
+        prompt_tokens, completion_tokens, total_tokens = _token_usage(resp) if resp is not None else (0, 0, 0)
+        await storage.record_llm_call(
+            account_id=get_current_account_id(),
+            mode=_get_model_call_mode_sync(),
+            provider_source=provider_source,
+            role=role,
+            model_id=model,
+            ai_model_id=ai_model_id,
+            status=status,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            error=str(error) if error else "",
+        )
+    except Exception as log_exc:
+        logger.debug("failed to record llm call usage: %s", log_exc)
+
+
 async def chat_completion_messages(
     messages: list[dict],
     *,
@@ -437,11 +526,31 @@ async def chat_completion_messages(
     max_tokens: int | None = None,
     api_key_override: str | None = None,
     base_url_override: str | None = None,
+    role: str = "default",
+    ai_model_id: int | None = None,
 ) -> str:
     """LLM chat completion with custom message list.
 
     For cases where the caller needs more than system+user (e.g. multi-turn).
     """
+    provider_source = _provider_source(
+        api_key_override=api_key_override,
+        base_url_override=base_url_override,
+    )
+    model = model_override or await get_model()
+    try:
+        await _validate_model_access(provider_source=provider_source, model=model, role=role)
+    except Exception as exc:
+        await _record_llm_call_safe(
+            role=role,
+            model=model,
+            provider_source=provider_source,
+            ai_model_id=ai_model_id,
+            status="failed",
+            error=exc if isinstance(exc, Exception) else None,
+        )
+        raise
+
     if api_key_override is not None or base_url_override is not None:
         from openai import AsyncOpenAI
 
@@ -451,7 +560,6 @@ async def chat_completion_messages(
         )
     else:
         client = await get_openai_client()
-    model = model_override or await get_model()
 
     kwargs: dict[str, Any] = {
         "model": model,
@@ -464,7 +572,27 @@ async def chat_completion_messages(
     def make_coro():
         return client.chat.completions.create(**kwargs)
 
-    resp = await _call_with_retry(make_coro, timeout=timeout)
+    try:
+        resp = await _call_with_retry(make_coro, timeout=timeout)
+    except Exception as exc:
+        await _record_llm_call_safe(
+            role=role,
+            model=model,
+            provider_source=provider_source,
+            ai_model_id=ai_model_id,
+            status="failed",
+            error=exc,
+        )
+        raise
+
+    await _record_llm_call_safe(
+        role=role,
+        model=model,
+        provider_source=provider_source,
+        ai_model_id=ai_model_id,
+        status="success",
+        resp=resp,
+    )
     return _extract_content(resp)
 
 
@@ -518,6 +646,7 @@ async def chat_completion_with_failover(
             temperature=temperature,
             timeout=timeout,
             max_tokens=max_tokens,
+            role=role,
         )
 
     last_exc: Exception | None = None
@@ -541,6 +670,8 @@ async def chat_completion_with_failover(
                 model_override=candidate["model_id"],
                 api_key_override=candidate.get("api_key") or None,
                 base_url_override=candidate.get("base_url") or None,
+                role=role,
+                ai_model_id=candidate["id"],
             )
         except Exception as exc:
             last_exc = exc

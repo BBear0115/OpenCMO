@@ -62,7 +62,10 @@ def configure_agent_tracing() -> bool:
         True when tracing was disabled, False otherwise.
     """
     custom_provider = is_custom_provider()
-    from agents import set_tracing_disabled
+    try:
+        from agents import set_tracing_disabled
+    except ModuleNotFoundError:
+        return False
 
     set_tracing_disabled(custom_provider)
     return custom_provider

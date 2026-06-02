@@ -27,7 +27,7 @@ class TestGetKey:
     def test_get_key_contextvar_overrides_env(self):
         """ContextVar takes priority over os.environ."""
         with patch.dict(os.environ, {"OPENAI_API_KEY": "env-key"}):
-            token = llm.set_request_keys({"OPENAI_API_KEY": "user-key"})
+            token = llm.set_request_keys({"OPENCMO_MODEL_CALL_MODE": "byok", "OPENAI_API_KEY": "user-key"})
             try:
                 assert llm.get_key("OPENAI_API_KEY") == "user-key"
             finally:
@@ -39,6 +39,7 @@ class TestGetKey:
     def test_set_request_keys_filters_empty(self):
         """Empty/whitespace values are filtered out."""
         token = llm.set_request_keys({
+            "OPENCMO_MODEL_CALL_MODE": "byok",
             "OPENAI_API_KEY": "valid",
             "OPENAI_BASE_URL": "  ",
             "EMPTY": "",
@@ -63,7 +64,7 @@ class TestConcurrentSafety:
         results = {}
 
         async def task_a():
-            token = llm.set_request_keys({"OPENAI_API_KEY": "key-A"})
+            token = llm.set_request_keys({"OPENCMO_MODEL_CALL_MODE": "byok", "OPENAI_API_KEY": "key-A"})
             try:
                 await asyncio.sleep(0.05)  # Simulate async work
                 results["A"] = llm.get_key("OPENAI_API_KEY")
@@ -71,7 +72,7 @@ class TestConcurrentSafety:
                 llm.reset_request_keys(token)
 
         async def task_b():
-            token = llm.set_request_keys({"OPENAI_API_KEY": "key-B"})
+            token = llm.set_request_keys({"OPENCMO_MODEL_CALL_MODE": "byok", "OPENAI_API_KEY": "key-B"})
             try:
                 await asyncio.sleep(0.05)  # Simulate async work
                 results["B"] = llm.get_key("OPENAI_API_KEY")
@@ -149,6 +150,7 @@ class TestGetOpenAIClient:
     async def test_creates_client_with_contextvar_keys(self):
         """Client is created with keys from ContextVar."""
         token = llm.set_request_keys({
+            "OPENCMO_MODEL_CALL_MODE": "byok",
             "OPENAI_API_KEY": "ctx-api-key",
             "OPENAI_BASE_URL": "https://custom.api.com",
         })
@@ -191,7 +193,7 @@ class TestGetModel:
     @pytest.mark.asyncio
     async def test_custom_default_model(self):
         """Uses OPENCMO_MODEL_DEFAULT from ContextVar."""
-        token = llm.set_request_keys({"OPENCMO_MODEL_DEFAULT": "deepseek-chat"})
+        token = llm.set_request_keys({"OPENCMO_MODEL_CALL_MODE": "byok", "OPENCMO_MODEL_DEFAULT": "deepseek-chat"})
         try:
             with patch("opencmo.storage.get_account_setting", new_callable=AsyncMock, return_value=None), \
              patch("opencmo.storage.get_system_setting", new_callable=AsyncMock, return_value=None):
@@ -251,3 +253,47 @@ class TestRetryHints:
 
         assert result == "ok"
         sleep_mock.assert_awaited_once_with(42)
+
+
+class TestModelCallMode:
+    def test_platform_credit_ignores_request_model_credentials(self):
+        token = llm.set_request_keys({
+            "OPENCMO_MODEL_CALL_MODE": "platform_credit",
+            "OPENAI_API_KEY": "user-key",
+            "OPENCMO_MODEL_DEFAULT": "user-model",
+        })
+        try:
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "platform-key", "OPENCMO_MODEL_DEFAULT": "platform-model"}, clear=True):
+                assert llm.get_key("OPENCMO_MODEL_CALL_MODE") == "platform_credit"
+                assert llm.get_key("OPENAI_API_KEY") == "platform-key"
+                assert llm.get_key("OPENCMO_MODEL_DEFAULT") == "platform-model"
+        finally:
+            llm.reset_request_keys(token)
+
+    def test_byok_mode_uses_request_model_credentials(self):
+        token = llm.set_request_keys({
+            "OPENCMO_MODEL_CALL_MODE": "byok",
+            "OPENAI_API_KEY": "user-key",
+            "OPENCMO_MODEL_DEFAULT": "user-model",
+        })
+        try:
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "platform-key", "OPENCMO_MODEL_DEFAULT": "platform-model"}, clear=True):
+                assert llm.get_key("OPENCMO_MODEL_CALL_MODE") == "byok"
+                assert llm.get_key("OPENAI_API_KEY") == "user-key"
+                assert llm.get_key("OPENCMO_MODEL_DEFAULT") == "user-model"
+        finally:
+            llm.reset_request_keys(token)
+
+    @pytest.mark.asyncio
+    async def test_platform_credit_ignores_account_model_credentials(self):
+        acct_token = llm.set_current_account_id(123)
+        snap_token = llm.set_current_account_settings({
+            "OPENCMO_MODEL_CALL_MODE": "platform_credit",
+            "OPENAI_API_KEY": "account-key",
+        })
+        try:
+            with patch("opencmo.storage.get_account_setting", new_callable=AsyncMock, return_value="account-key"),                  patch("opencmo.storage.get_system_setting", new_callable=AsyncMock, return_value="system-key"),                  patch.dict(os.environ, {}, clear=True):
+                assert await llm.get_key_async("OPENAI_API_KEY") == "system-key"
+        finally:
+            llm.reset_current_account_settings(snap_token)
+            llm.reset_current_account_id(acct_token)

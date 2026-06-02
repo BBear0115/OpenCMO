@@ -20,6 +20,7 @@ export function ChatPage() {
   const [initialProjectId] = useState<number | null>(() =>
     parseProjectId(searchParams.get("project_id")),
   );
+  const initialSessionId = searchParams.get("session_id");
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const chat = useChat(initialProjectId);
   const { data: projects } = useProjects();
@@ -30,6 +31,21 @@ export function ChatPage() {
   const currentProjectLabel =
     activeProject?.brand_name ??
     (chat.projectId != null ? `#${chat.projectId}` : t("chat.noProjectSelected"));
+  const brandSessions = chat.sessions.filter((session) => session.project_id === chat.projectId).slice(0, 4);
+
+  useEffect(() => {
+    if (!chat.sessionReady) return;
+    const expertLabel = window.sessionStorage.getItem("opencmo_chat_expert");
+    if (!expertLabel) return;
+    window.sessionStorage.removeItem("opencmo_chat_expert");
+    chat.selectAgent(expertLabel);
+  }, [chat]);
+
+  useEffect(() => {
+    if (!chat.sessionReady || !initialSessionId || chat.sessionId === initialSessionId) return;
+    if (!chat.sessions.some((session) => session.id === initialSessionId)) return;
+    void chat.loadSession(initialSessionId);
+  }, [chat, initialSessionId]);
 
   useEffect(() => {
     if (!chat.sessionReady) return;
@@ -48,7 +64,7 @@ export function ChatPage() {
   if (!chat.sessionReady) return <LoadingSpinner />;
 
   return (
-    <div className="flex h-[calc(100vh-7rem)] gap-4 overflow-hidden">
+    <div className="flex h-[calc(100vh-7rem)] overflow-hidden">
       <ChatSidebar
         sessions={chat.sessions}
         activeSessionId={chat.sessionId}
@@ -59,6 +75,7 @@ export function ChatPage() {
         }}
         mobileOpen={mobileHistoryOpen}
         onCloseMobile={() => setMobileHistoryOpen(false)}
+        showDesktop={false}
       />
       <div className="flex flex-1 flex-col min-w-0">
         <div className="mb-3 flex items-center gap-2 lg:hidden">
@@ -93,6 +110,30 @@ export function ChatPage() {
               <p className="mt-1 text-sm text-slate-500">
                 {t("chat.projectHint")}
               </p>
+              {chat.projectId != null ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { void chat.resetChat(chat.projectId); }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white"
+                  >
+                    <Plus size={13} />
+                    {t("chat.newChat")}
+                  </button>
+                  {brandSessions.map((session) => (
+                    <button
+                      key={session.id}
+                      type="button"
+                      onClick={() => { void chat.loadSession(session.id); }}
+                      className={`inline-flex h-8 max-w-[180px] items-center rounded-lg border px-3 text-xs font-medium ${
+                        session.id === chat.sessionId ? "border-indigo-200 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span className="truncate">{session.title || t("chat.newChat")}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             <label className="flex w-full max-w-sm flex-col gap-1 text-sm text-slate-500">
@@ -104,7 +145,6 @@ export function ChatPage() {
                 }}
                 className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
               >
-                <option value="">{t("chat.allProjects")}</option>
                 {(projects ?? []).map((project) => (
                   <option key={project.id} value={project.id}>
                     {project.brand_name}
@@ -122,6 +162,9 @@ export function ChatPage() {
           hasMessages={chat.messages.length > 0}
           projectId={chat.projectId}
           projectContext={chatContext ?? null}
+          projects={projects ?? []}
+          onSelectProject={(projectId) => { void chat.selectProject(projectId); }}
+          onSelectAgent={chat.selectAgent}
         />
       </div>
     </div>

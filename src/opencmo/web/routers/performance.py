@@ -20,9 +20,10 @@ router = APIRouter(prefix="/api/v1")
 
 
 @router.get("/projects/{project_id}/performance")
-async def api_v1_performance(project_id: int):
+async def api_v1_performance(project_id: int, request: Request):
     """Get all published content performance for a project."""
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
 
@@ -66,7 +67,8 @@ async def api_v1_refresh_metrics(approval_id: int, request: Request):
 @router.post("/projects/{project_id}/manual-tracking")
 async def api_v1_add_manual_tracking(project_id: int, request: Request):
     """Add a manually tracked external URL."""
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Project not found"}, status_code=404)
     body = await request.json()

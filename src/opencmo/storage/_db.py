@@ -697,6 +697,28 @@ CREATE TABLE IF NOT EXISTS ai_models (
 
 CREATE INDEX IF NOT EXISTS idx_ai_models_role_priority
 ON ai_models(role, enabled, failover_priority);
+
+CREATE TABLE IF NOT EXISTS llm_call_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    mode TEXT NOT NULL DEFAULT 'platform_credit',
+    provider_source TEXT NOT NULL DEFAULT 'platform',
+    role TEXT NOT NULL DEFAULT 'default',
+    model_id TEXT NOT NULL DEFAULT '',
+    ai_model_id INTEGER REFERENCES ai_models(id) ON DELETE SET NULL,
+    status TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_call_logs_account_created
+ON llm_call_logs(account_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_llm_call_logs_status_created
+ON llm_call_logs(status, created_at DESC);
 """
 
 # ---------------------------------------------------------------------------
@@ -964,6 +986,12 @@ _MIGRATIONS: list[tuple[int, str, list[str]]] = [
         )""",
         "CREATE INDEX IF NOT EXISTS idx_account_settings_account ON account_settings(account_id)",
     ]),
+    (25, "llm call logs for model usage governance", [
+        "CREATE TABLE IF NOT EXISTS llm_call_logs (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,\n            mode TEXT NOT NULL DEFAULT 'platform_credit',\n            provider_source TEXT NOT NULL DEFAULT 'platform',\n            role TEXT NOT NULL DEFAULT 'default',\n            model_id TEXT NOT NULL DEFAULT '',\n            ai_model_id INTEGER REFERENCES ai_models(id) ON DELETE SET NULL,\n            status TEXT NOT NULL,\n            prompt_tokens INTEGER NOT NULL DEFAULT 0,\n            completion_tokens INTEGER NOT NULL DEFAULT 0,\n            total_tokens INTEGER NOT NULL DEFAULT 0,\n            error TEXT NOT NULL DEFAULT '',\n            created_at TEXT NOT NULL DEFAULT (datetime('now'))\n        )",
+        "CREATE INDEX IF NOT EXISTS idx_llm_call_logs_account_created ON llm_call_logs(account_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_llm_call_logs_status_created ON llm_call_logs(status, created_at DESC)",
+    ]),
+
 ]
 
 _LATEST_VERSION = _MIGRATIONS[-1][0]

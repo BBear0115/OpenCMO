@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { AlertTriangle, Ban, CheckCircle2, Clock, RefreshCw, SlidersHorizontal } from "lucide-react";
-import { disableAccount, enableAccount, extendTrial, getAdminSummary, updateQuota } from "../api/admin";
+import { AlertTriangle, Ban, CheckCircle2, Clock, RefreshCw, Search, SlidersHorizontal, Users } from "lucide-react";
+import { disableAccount, enableAccount, extendTrial, getAdminSummary, getAdminUsers, updateQuota } from "../api/admin";
 import { ErrorAlert } from "../components/common/ErrorAlert";
 import { SkeletonCard } from "../components/common/SkeletonCard";
 import { useI18n } from "../i18n";
@@ -133,17 +133,30 @@ export function AdminPage() {
   const { t } = useI18n();
   const qc = useQueryClient();
   const summary = useQuery({ queryKey: ["admin-summary"], queryFn: getAdminSummary });
+  const [showAllUsers, setShowAllUsers] = useState(false);
+  const [userPage, setUserPage] = useState(1);
+  const [userPageSize, setUserPageSize] = useState(20);
+  const [userSearch, setUserSearch] = useState("");
+  const allUsers = useQuery({
+    queryKey: ["admin-users", userPage, userPageSize, userSearch],
+    queryFn: () => getAdminUsers({ page: userPage, page_size: userPageSize, q: userSearch }),
+    enabled: showAllUsers,
+  });
+  const refreshAdminData = () => {
+    qc.invalidateQueries({ queryKey: ["admin-summary"] });
+    qc.invalidateQueries({ queryKey: ["admin-users"] });
+  };
   const disable = useMutation({
     mutationFn: disableAccount,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-summary"] }),
+    onSuccess: refreshAdminData,
   });
   const enable = useMutation({
     mutationFn: enableAccount,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-summary"] }),
+    onSuccess: refreshAdminData,
   });
   const extend = useMutation({
     mutationFn: ({ accountId, days }: { accountId: number; days: number }) => extendTrial(accountId, days),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-summary"] }),
+    onSuccess: refreshAdminData,
   });
   const quota = useMutation({
     mutationFn: ({
@@ -153,7 +166,7 @@ export function AdminPage() {
       accountId: number;
       payload: { max_projects: number; daily_scan_limit: number; monthly_report_limit: number };
     }) => updateQuota(accountId, payload),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-summary"] }),
+    onSuccess: refreshAdminData,
   });
 
   if (summary.isLoading) return <SkeletonCard count={3} />;
@@ -199,8 +212,16 @@ export function AdminPage() {
       </div>
 
       <section className="rounded-lg border border-slate-200 bg-white">
-        <div className="border-b border-slate-100 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <h2 className="font-semibold text-slate-950">{t("trial.adminRecentUsers")}</h2>
+          <button
+            type="button"
+            onClick={() => { setShowAllUsers(true); setUserPage(1); }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Users size={13} />
+            {t("trial.viewAllUsers")}
+          </button>
         </div>
         <div className="overflow-x-auto">
           <table className="min-w-full text-left text-sm">
@@ -224,7 +245,107 @@ export function AdminPage() {
             </tbody>
           </table>
         </div>
+        <div className="flex justify-end border-t border-slate-100 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => { setShowAllUsers(true); setUserPage(1); }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Users size={13} />
+            {t("trial.viewAllUsers")}
+          </button>
+        </div>
       </section>
+
+      {showAllUsers && (
+        <section className="rounded-lg border border-slate-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
+            <div>
+              <h2 className="font-semibold text-slate-950">{t("trial.allUsers")}</h2>
+              <p className="mt-1 text-xs text-slate-500">{allUsers.data ? `${allUsers.data.total} ${t("trial.adminTotalUsers")}` : t("trial.searchUsers")}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAllUsers(false)}
+                className="h-8 rounded-md border border-slate-200 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {t("trial.backToRecentUsers")}
+              </button>
+              <label className="relative">
+                <Search size={14} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={userSearch}
+                  onChange={(event) => { setUserSearch(event.target.value); setUserPage(1); }}
+                  placeholder={t("trial.searchUsersPlaceholder")}
+                  className="h-8 w-56 rounded-md border border-slate-200 pl-7 pr-2 text-xs outline-none focus:border-slate-400"
+                />
+              </label>
+              <select
+                value={userPageSize}
+                onChange={(event) => { setUserPageSize(Number(event.target.value)); setUserPage(1); }}
+                className="h-8 rounded-md border border-slate-200 px-2 text-xs"
+                aria-label={t("trial.pageSize")}
+              >
+                {[20, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">{t("trial.email")}</th>
+                  <th className="px-4 py-3">{t("trial.displayName")}</th>
+                  <th className="px-4 py-3">{t("account.role")}</th>
+                  <th className="px-4 py-3">{t("trial.status")}</th>
+                  <th className="px-4 py-3">{t("trial.lastLogin")}</th>
+                  <th className="px-4 py-3">{t("trial.createdAt")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {allUsers.data?.users.map((user) => (
+                  <tr key={user.id}>
+                    <td className="px-4 py-3 font-medium text-slate-900">{user.email}</td>
+                    <td className="px-4 py-3 text-slate-600">{user.name || "-"}</td>
+                    <td className="px-4 py-3 text-slate-600">{user.role}</td>
+                    <td className="px-4 py-3 text-slate-600">{user.status}</td>
+                    <td className="px-4 py-3 text-slate-600">{user.last_login_at || t("common.never")}</td>
+                    <td className="px-4 py-3 text-slate-600">{user.created_at}</td>
+                  </tr>
+                ))}
+                {allUsers.data && !allUsers.data.users.length && (
+                  <tr><td className="px-4 py-3 text-sm text-slate-500" colSpan={6}>{t("trial.noUsers")}</td></tr>
+                )}
+                {allUsers.isLoading && (
+                  <tr><td className="px-4 py-3 text-sm text-slate-500" colSpan={6}>{t("commandCenter.agentQueue.loading")}</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-600">
+            <span>{allUsers.data ? t("trial.pageOf", { page: allUsers.data.page, pages: allUsers.data.total_pages }) : "-"}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!allUsers.data || userPage <= 1}
+                onClick={() => setUserPage((page) => Math.max(1, page - 1))}
+                className="rounded-md border border-slate-200 px-2.5 py-1.5 font-semibold disabled:opacity-50"
+              >
+                {t("trial.previousPage")}
+              </button>
+              <button
+                type="button"
+                disabled={!allUsers.data || userPage >= allUsers.data.total_pages}
+                onClick={() => setUserPage((page) => page + 1)}
+                className="rounded-md border border-slate-200 px-2.5 py-1.5 font-semibold disabled:opacity-50"
+              >
+                {t("trial.nextPage")}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
 
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="border-b border-slate-100 px-4 py-3">
@@ -285,6 +406,61 @@ export function AdminPage() {
                 <tr>
                   <td className="px-4 py-3 text-sm text-slate-500" colSpan={4}>
                     {t("trial.noUsageEvents")}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+
+      <section className="rounded-lg border border-slate-200 bg-white">
+        <div className="border-b border-slate-100 px-4 py-3">
+          <h2 className="font-semibold text-slate-950">{t("trial.llmUsage")}</h2>
+          <p className="mt-1 text-xs text-slate-500">
+            {t("trial.llmUsageWindow", { days: summary.data.llm_usage.totals.window_days })}
+          </p>
+        </div>
+        <div className="grid gap-3 border-b border-slate-100 p-4 sm:grid-cols-3">
+          <div className="rounded-lg bg-slate-50 p-3">
+            <p className="text-xs font-medium text-slate-500">{t("trial.llmCalls")}</p>
+            <p className="mt-1 text-2xl font-semibold text-slate-950">{summary.data.llm_usage.totals.total_calls}</p>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-3">
+            <p className="text-xs font-medium text-slate-500">{t("trial.llmTokens")}</p>
+            <p className="mt-1 text-2xl font-semibold text-slate-950">{summary.data.llm_usage.totals.total_tokens}</p>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-3">
+            <p className="text-xs font-medium text-slate-500">{t("trial.llmFailureRate")}</p>
+            <p className="mt-1 text-2xl font-semibold text-slate-950">{Math.round(summary.data.llm_usage.totals.failure_rate * 100)}%</p>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-left text-sm">
+            <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-3">{t("trial.account")}</th>
+                <th className="px-4 py-3">{t("settings.modelAccessSection")}</th>
+                <th className="px-4 py-3">{t("trial.llmCalls")}</th>
+                <th className="px-4 py-3">{t("trial.llmTokens")}</th>
+                <th className="px-4 py-3">{t("trial.llmFailureRate")}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {summary.data.llm_usage.accounts.map((row, index) => (
+                <tr key={`${row.account_id ?? "none"}-${row.mode}-${row.provider_source}-${index}`}>
+                  <td className="px-4 py-3 font-medium text-slate-900">{row.account_name}</td>
+                  <td className="px-4 py-3 text-slate-600">{row.mode} / {row.provider_source}</td>
+                  <td className="px-4 py-3 text-slate-600">{row.call_count}</td>
+                  <td className="px-4 py-3 text-slate-600">{row.total_tokens}</td>
+                  <td className="px-4 py-3 text-slate-600">{Math.round(row.failure_rate * 100)}%</td>
+                </tr>
+              ))}
+              {!summary.data.llm_usage.accounts.length && (
+                <tr>
+                  <td className="px-4 py-3 text-sm text-slate-500" colSpan={5}>
+                    {t("trial.noLlmUsage")}
                   </td>
                 </tr>
               )}

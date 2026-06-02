@@ -587,6 +587,44 @@ async def get_admin_summary() -> dict:
         await db.close()
 
 
+async def list_admin_users(*, page: int = 1, page_size: int = 20, query: str = "") -> dict:
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 20), 100))
+    offset = (page - 1) * page_size
+    search = (query or "").strip()
+    clauses: list[str] = []
+    params: list[str | int] = []
+    if search:
+        clauses.append("(LOWER(email) LIKE ? OR LOWER(COALESCE(name, '')) LIKE ?)")
+        needle = f"%{search.lower()}%"
+        params.extend([needle, needle])
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    db = await get_db()
+    try:
+        cursor = await db.execute(f"SELECT COUNT(*) FROM users{where}", tuple(params))
+        row = await cursor.fetchone()
+        total = int(row[0] or 0) if row else 0
+        sql = (
+            "SELECT id, email, name, role, status, created_at, last_login_at "
+            f"FROM users{where} "
+            "ORDER BY COALESCE(last_login_at, created_at) DESC, id DESC "
+            "LIMIT ? OFFSET ?"
+        )
+        cursor = await db.execute(sql, tuple(params + [page_size, offset]))
+        users = [_user_from_row(row) for row in await cursor.fetchall()]
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        return {
+            "users": users,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "query": search,
+        }
+    finally:
+        await db.close()
+
+
 async def set_account_status(account_id: int, status: str) -> bool:
     if status not in {"active", "disabled"}:
         raise ValueError("invalid_status")

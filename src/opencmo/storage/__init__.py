@@ -37,6 +37,7 @@ from opencmo.storage.accounts import (
     get_account,
     get_admin_account_id,
     get_admin_summary,
+    list_admin_users,
     get_session_context,
     get_signup_mode,
     get_trial_config,
@@ -58,6 +59,12 @@ from opencmo.storage.ai_models import (
     get_ai_model,
     list_ai_models,
     update_ai_model,
+)
+from opencmo.storage.llm_usage import (
+    get_daily_llm_usage,
+    list_llm_call_logs,
+    record_llm_call,
+    summarize_llm_usage,
 )
 
 # --- Approvals ---
@@ -345,11 +352,12 @@ __all__ = [
     # ai_models
     "add_ai_model", "claim_quota", "delete_ai_model",
     "get_ai_model", "list_ai_models", "update_ai_model",
+    "list_llm_call_logs", "record_llm_call", "summarize_llm_usage",
     # accounts
     "SESSION_COOKIE_NAME", "authenticate_user", "check_daily_scan_quota",
     "check_monthly_report_quota", "check_project_quota", "create_session",
     "create_user_with_account", "delete_session", "extend_account_trial",
-    "get_account", "get_admin_account_id", "get_admin_summary",
+    "get_account", "get_admin_account_id", "get_admin_summary", "list_admin_users",
     "get_session_context", "get_signup_mode", "get_trial_config",
     "get_usage_status", "get_user_account", "get_user_by_id",
     "hash_password", "record_usage_event", "set_account_status",

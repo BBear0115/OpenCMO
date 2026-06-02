@@ -4,6 +4,7 @@ import { getSettings, saveSettings, type SettingsSavePayload } from "../../api/s
 import { getEffectiveKeyStatus, getUserKeys, setUserKeys, type UserKeys } from "../../api/userKeys";
 import { useI18n } from "../../i18n";
 import type { AISettings } from "../../types";
+import { useAuth } from "../auth/useAuth";
 
 function StatusBadge({ ok, okText, noText }: { ok: boolean; okText: string; noText: string }) {
   return (
@@ -111,8 +112,10 @@ function Toggle({
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
+  const { user, account } = useAuth();
   const [loading, setLoading] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [status, setStatus] = useState<AISettings | null>(null);
 
   // ── User-local keys (stored in browser localStorage) ──
@@ -127,6 +130,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [deepseekKey, setDeepseekKey] = useState("");
   const [zhipuKey, setZhipuKey] = useState("");
   const [doubaoKey, setDoubaoKey] = useState("");
+  const [openaiKey, setOpenaiKey] = useState("");
+  const [openaiBaseUrl, setOpenaiBaseUrl] = useState("");
+  const [openaiModel, setOpenaiModel] = useState("");
+  const [modelCallMode, setModelCallMode] = useState<"platform_credit" | "byok">("platform_credit");
 
   // ── Server-side settings ──
   const [redditClientId, setRedditClientId] = useState("");
@@ -147,6 +154,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [smtpPass, setSmtpPass] = useState("");
   const [reportEmail, setReportEmail] = useState("");
   const keyStatus = getEffectiveKeyStatus(status);
+  const cliAllowed = ["pro", "ultra", "enterprise"].includes((account?.plan || "").toLowerCase());
 
   useEffect(() => {
     // Load user-local keys
@@ -162,11 +170,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     if (uk.DEEPSEEK_API_KEY) setDeepseekKey(uk.DEEPSEEK_API_KEY);
     if (uk.ZHIPU_API_KEY) setZhipuKey(uk.ZHIPU_API_KEY);
     if (uk.DOUBAO_API_KEY) setDoubaoKey(uk.DOUBAO_API_KEY);
+    if (uk.OPENAI_API_KEY) setOpenaiKey(uk.OPENAI_API_KEY);
+    if (uk.OPENAI_BASE_URL) setOpenaiBaseUrl(uk.OPENAI_BASE_URL);
+    if (uk.OPENCMO_MODEL_DEFAULT) setOpenaiModel(uk.OPENCMO_MODEL_DEFAULT);
 
     // Load server-side status
     getSettings().then((s) => {
       setStatus(s);
       if (!uk.GOOGLE_GSC_SITE_URL && s.gsc_site_url) setGscSiteUrl(s.gsc_site_url);
+      setModelCallMode(s.model_call_mode || "platform_credit");
       setAutoPublish(s.auto_publish);
       setGeoChatgpt(s.geo_chatgpt_enabled);
       setSmtpHost(s.smtp_host);
@@ -179,6 +191,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const handleSave = async () => {
     setLoading(true);
     setSaved(false);
+    setSaveError("");
     try {
       // 1. Save user-local keys to localStorage
       const newKeys: UserKeys = {};
@@ -193,10 +206,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       if (deepseekKey) newKeys.DEEPSEEK_API_KEY = deepseekKey;
       if (zhipuKey) newKeys.ZHIPU_API_KEY = zhipuKey;
       if (doubaoKey) newKeys.DOUBAO_API_KEY = doubaoKey;
+      if (openaiKey) newKeys.OPENAI_API_KEY = openaiKey;
+      if (openaiBaseUrl) newKeys.OPENAI_BASE_URL = openaiBaseUrl;
+      if (openaiModel) newKeys.OPENCMO_MODEL_DEFAULT = openaiModel;
       setUserKeys(newKeys);
 
       // 2. Save server-side settings only when an operator changed them.
       const serverSettings: SettingsSavePayload = {};
+      if (status && modelCallMode !== status.model_call_mode) {
+        serverSettings.OPENCMO_MODEL_CALL_MODE = modelCallMode;
+      }
       if (redditClientId) serverSettings.REDDIT_CLIENT_ID = redditClientId;
       if (redditClientSecret) serverSettings.REDDIT_CLIENT_SECRET = redditClientSecret;
       if (redditUsername) serverSettings.REDDIT_USERNAME = redditUsername;
@@ -241,6 +260,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       setStatus(s);
       window.dispatchEvent(new CustomEvent("opencmo:settings-changed"));
       setTimeout(() => setSaved(false), 2000);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
       setLoading(false);
     }
@@ -259,11 +280,70 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
+        <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs text-slate-600">
+          <p className="text-[11px] font-semibold uppercase text-slate-400">{t("account.current")}</p>
+          {user ? (
+            <div className="mt-2 space-y-1">
+              <p className="font-semibold text-slate-900">{user.name || user.email}</p>
+              <p>{t("account.email")}: {user.email}</p>
+              <p>{t("account.role")}: {user.role}</p>
+              <p>{t("account.account")}: {account?.name || t("account.accountMissing")}</p>
+            </div>
+          ) : (
+            <p className="mt-2 font-medium text-amber-700">{t("account.identityUnavailable")}</p>
+          )}
+        </div>
+
         <p className="mb-4 rounded-xl bg-indigo-50 px-3 py-2 text-[11px] font-medium text-indigo-700">
           {t("settings.accountScopedHint")}
         </p>
 
         <div className="space-y-4">
+          {/* ── Model Access ── */}
+          <Section title={t("settings.modelAccessSection")} defaultOpen={true}>
+            {status && (
+              <StatusBadge
+                ok={modelCallMode === "byok" ? !!openaiKey : keyStatus.serverDefault.llm}
+                okText={modelCallMode === "byok" ? t("settings.modelModeByok") : t("settings.modelModeCredit")}
+                noText={t("settings.apiKeyNotSet")}
+              />
+            )}
+            <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-1">
+              <button type="button" onClick={() => setModelCallMode("platform_credit")} className={modelCallMode === "platform_credit" ? "rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-900 shadow-sm" : "rounded-lg px-3 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700"}>
+                {t("settings.modelModeCredit")}
+              </button>
+              <button type="button" onClick={() => setModelCallMode("byok")} className={modelCallMode === "byok" ? "rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-900 shadow-sm" : "rounded-lg px-3 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700"}>
+                {t("settings.modelModeByok")}
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-400">{modelCallMode === "byok" ? t("settings.modelModeByokHint") : t("settings.modelModeCreditHint")}</p>
+            {status?.model_usage_today && (
+              <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-center">
+                <div><p className="text-[10px] font-medium text-slate-400">{t("settings.modelCallsToday")}</p><p className="mt-1 text-sm font-semibold text-slate-900">{status.model_usage_today.call_count}</p></div>
+                <div><p className="text-[10px] font-medium text-slate-400">{t("settings.modelFailuresToday")}</p><p className="mt-1 text-sm font-semibold text-slate-900">{status.model_usage_today.failed_count}</p></div>
+                <div><p className="text-[10px] font-medium text-slate-400">{t("settings.modelTokensToday")}</p><p className="mt-1 text-sm font-semibold text-slate-900">{status.model_usage_today.total_tokens}</p></div>
+              </div>
+            )}
+            <Field label={t("settings.apiKey")} type="password" placeholder={t("settings.apiKeyPlaceholder")} hint={t("settings.apiKeyHint")} value={openaiKey} onChange={setOpenaiKey} />
+            <Field label={t("settings.baseUrl")} placeholder={t("settings.baseUrlPlaceholder")} hint={t("settings.baseUrlHint")} value={openaiBaseUrl} onChange={setOpenaiBaseUrl} />
+            <Field label={t("settings.model")} placeholder={t("settings.modelPlaceholder")} hint={t("settings.modelHint", { model: status?.model || "gpt-5.4" })} value={openaiModel} onChange={setOpenaiModel} />
+          </Section>
+
+          {/* ── CLI Access ── */}
+          <Section title={t("settings.cliSection")} defaultOpen={false}>
+            <StatusBadge
+              ok={cliAllowed}
+              okText={t("settings.cliAvailable")}
+              noText={t("settings.cliPaidOnly")}
+            />
+            <p className="text-[10px] text-slate-400">{t("settings.cliHint")}</p>
+            <div className="space-y-2 rounded-xl bg-slate-950 p-3 text-xs text-white">
+              <code className="block break-all">opencmo agent capabilities --account-id {account?.id ?? "<id>"}</code>
+              <code className="block break-all">opencmo agent status --account-id {account?.id ?? "<id>"}</code>
+            </div>
+            <p className="text-[10px] text-slate-400">{t("settings.cliOutputHint")}</p>
+          </Section>
+
           {/* ── Reddit ── */}
           <Section title={t("settings.redditSection")} defaultOpen={false}>
             {status && (
@@ -428,6 +508,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <Field label={t("settings.reportEmail")} placeholder="report@example.com" hint={t("settings.reportEmailHint")} value={reportEmail} onChange={setReportEmail} />
           </Section>
         </div>
+
+        {saveError ? (
+          <p className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            {saveError}
+          </p>
+        ) : null}
 
         <div className="mt-6 flex justify-end gap-2">
           <button

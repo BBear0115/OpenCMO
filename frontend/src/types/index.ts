@@ -77,6 +77,29 @@ export interface AdminSummary {
     created_at: string;
     updated_at: string;
   }>;
+  llm_usage: {
+    totals: {
+      window_days: number;
+      total_calls: number;
+      failed_calls: number;
+      failure_rate: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    };
+    accounts: Array<{
+      account_id: number | null;
+      account_name: string;
+      plan: string;
+      mode: "platform_credit" | "byok";
+      provider_source: string;
+      call_count: number;
+      failed_count: number;
+      failure_rate: number;
+      total_tokens: number;
+      last_called_at: string | null;
+    }>;
+  };
 }
 
 export interface SiteStats {
@@ -428,6 +451,8 @@ export interface ChatMessage {
   content: string;
   agent?: string;
   tools?: ToolStatus[];
+  status?: "thinking" | "executing";
+  statusLabel?: string;
 }
 
 export interface ToolStatus {
@@ -577,6 +602,8 @@ export interface AISettings {
   api_key_masked: string;
   base_url: string;
   model: string;
+  model_call_mode: "platform_credit" | "byok";
+  model_usage_today: { call_count: number; failed_count: number; total_tokens: number };
   // Reddit
   reddit_configured: boolean;
   reddit_username: string;

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from opencmo import storage
+from opencmo.web.auth import get_request_account_id
 
 router = APIRouter(prefix="/api/v1")
 
@@ -73,7 +74,8 @@ async def api_v1_action_feed(project_id: int, request: Request):
     Combines: unread insights + pending approvals + latest findings.
     Each item has a CTA type so the frontend knows what button to render.
     """
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
 
@@ -154,7 +156,8 @@ async def api_v1_quick_generate(project_id: int, request: Request):
     if not insight_id:
         return JSONResponse({"error": "insight_id is required"}, status_code=400)
 
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Project not found"}, status_code=404)
 

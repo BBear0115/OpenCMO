@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../../types";
+import type { ChatMessage, Project } from "../../types";
 import type { ChatProjectContext } from "../../api/chatContext";
 import { MessageList } from "./MessageList";
 import { ChatInput } from "./ChatInput";
@@ -6,7 +6,7 @@ import { AgentGrid } from "./AgentGrid";
 import { ProjectContextCard } from "./ProjectContextCard";
 import { useI18n } from "../../i18n";
 import { ChevronDown, ChevronRight, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 function ContextBadge({ context }: { context: ChatProjectContext }) {
   const [open, setOpen] = useState(false);
@@ -66,6 +66,9 @@ export function ChatContainer({
   projectId,
   projectContext,
   compact = false,
+  projects = [],
+  onSelectProject,
+  onSelectAgent,
 }: {
   messages: ChatMessage[];
   isStreaming: boolean;
@@ -75,9 +78,18 @@ export function ChatContainer({
   projectId: number | null;
   projectContext?: ChatProjectContext | null;
   compact?: boolean;
+  projects?: Project[];
+  onSelectProject?: (projectId: number) => void;
+  onSelectAgent?: (agentName: string) => void;
 }) {
   const { t } = useI18n();
   const projectName = projectContext?.project.brand_name ?? null;
+  const [draftValue, setDraftValue] = useState("");
+  const clearDraftValue = useCallback(() => setDraftValue(""), []);
+  const selectExpertDraft = useCallback((prompt: string, expertLabel?: string) => {
+    if (expertLabel) onSelectAgent?.(expertLabel);
+    setDraftValue(prompt);
+  }, [onSelectAgent]);
 
   return (
     <div className="flex flex-1 min-h-0 flex-col">
@@ -102,7 +114,7 @@ export function ChatContainer({
                 {!compact && (
                   <div className="border-t border-slate-100 pt-6">
                     <AgentGrid
-                      onSelect={(prompt) => sendMessage(prompt)}
+                      onSelect={selectExpertDraft}
                       projectName={projectName}
                     />
                   </div>
@@ -110,13 +122,13 @@ export function ChatContainer({
               </div>
             ) : (
               <AgentGrid
-                onSelect={(prompt) => sendMessage(prompt)}
+                onSelect={selectExpertDraft}
                 projectName={projectName}
               />
             )}
           </div>
           <div className="shrink-0">
-            <ChatInput onSend={sendMessage} disabled={isStreaming} />
+            <ChatInput onSend={sendMessage} disabled={isStreaming} currentExpertLabel={currentAgent} brandSpaceLabel={projectName} brandSpaces={projects} selectedBrandSpaceId={projectId} onBrandSpaceChange={onSelectProject} draftValue={draftValue} onDraftApplied={clearDraftValue} />
           </div>
         </div>
       ) : (
@@ -125,7 +137,7 @@ export function ChatContainer({
           {projectContext && <ContextBadge context={projectContext} />}
           <MessageList messages={messages} isStreaming={isStreaming} />
           <div className="shrink-0">
-            <ChatInput onSend={sendMessage} disabled={isStreaming} />
+            <ChatInput onSend={sendMessage} disabled={isStreaming} currentExpertLabel={currentAgent} brandSpaceLabel={projectName} brandSpaces={projects} selectedBrandSpaceId={projectId} onBrandSpaceChange={onSelectProject} draftValue={draftValue} onDraftApplied={clearDraftValue} />
           </div>
         </div>
       )}

@@ -95,6 +95,7 @@ export function ChatSidebar({
   onNewChat,
   mobileOpen = false,
   onCloseMobile,
+  showDesktop = true,
 }: {
   sessions: ChatSessionSummary[];
   activeSessionId: string | null;
@@ -103,12 +104,13 @@ export function ChatSidebar({
   onNewChat: () => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  showDesktop?: boolean;
 }) {
   const { t } = useI18n();
 
   return (
     <>
-      <div className="hidden w-64 shrink-0 flex-col rounded-2xl border border-slate-200 bg-white lg:flex">
+      <div className={`${showDesktop ? "hidden lg:flex" : "hidden"} w-64 shrink-0 flex-col rounded-2xl border border-slate-200 bg-white`}>
         <div className="border-b border-slate-100 p-3">
           <button
             onClick={onNewChat}

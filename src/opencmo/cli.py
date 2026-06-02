@@ -1,10 +1,128 @@
 import asyncio
+import json
+import os
 import shlex
+import sys
 
-from agents import Runner
 from dotenv import load_dotenv
 
-from opencmo.agents.cmo import cmo_agent
+
+
+_CLI_AGENT_ALLOWED_PLANS = {"pro", "ultra", "enterprise"}
+_CLI_AGENT_CAPABILITIES = [
+    {
+        "name": "status_summary",
+        "command": "opencmo agent status --account-id <id>",
+        "description": "Return project, scan, report, and approval summary data for one account.",
+        "input": {"account_id": "Numeric OpenCMO account id with an active Pro/Ultra/Enterprise plan."},
+        "output": "JSON object with ok, account, capability, and data fields.",
+        "required_plans": sorted(_CLI_AGENT_ALLOWED_PLANS),
+    },
+    {
+        "name": "capabilities",
+        "command": "opencmo agent capabilities --account-id <id>",
+        "description": "Return CLI capabilities available to external AI agents for the account.",
+        "input": {"account_id": "Numeric OpenCMO account id with an active Pro/Ultra/Enterprise plan."},
+        "output": "JSON object describing commands, input contracts, output contracts, and plan requirements.",
+        "required_plans": sorted(_CLI_AGENT_ALLOWED_PLANS),
+    },
+]
+
+
+def _agent_json(payload: dict) -> None:
+    print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+
+
+def _extract_agent_account_id(args: list[str]) -> tuple[int | None, str | None]:
+    account_raw = os.environ.get("OPENCMO_CLI_ACCOUNT_ID", "").strip()
+    if "--account-id" in args:
+        index = args.index("--account-id")
+        if index + 1 >= len(args):
+            return None, "missing_account_id_value"
+        account_raw = args[index + 1].strip()
+    if not account_raw:
+        return None, "missing_account_id"
+    try:
+        account_id = int(account_raw)
+    except ValueError:
+        return None, "invalid_account_id"
+    return account_id, None
+
+
+async def _validate_agent_account(args: list[str]) -> tuple[dict | None, dict | None]:
+    from opencmo import storage
+
+    account_id, error = _extract_agent_account_id(args)
+    if error:
+        return None, {
+            "ok": False,
+            "error": error,
+            "message": "Provide --account-id <id> or OPENCMO_CLI_ACCOUNT_ID for CLI agent access.",
+        }
+    account = await storage.get_account(account_id)  # type: ignore[arg-type]
+    if not account:
+        return None, {"ok": False, "error": "account_not_found", "account_id": account_id}
+    if account.get("status") != "active":
+        return None, {
+            "ok": False,
+            "error": "account_inactive",
+            "account": {"id": account["id"], "name": account["name"], "status": account.get("status")},
+        }
+    if account.get("plan") not in _CLI_AGENT_ALLOWED_PLANS:
+        return None, {
+            "ok": False,
+            "error": "plan_not_allowed",
+            "account": {"id": account["id"], "name": account["name"], "plan": account.get("plan")},
+            "required_plans": sorted(_CLI_AGENT_ALLOWED_PLANS),
+        }
+    return account, None
+
+
+async def _run_agent_command(args: list[str]) -> int:
+    command = args[0] if args else "help"
+    if command in {"help", "--help", "-h"}:
+        _agent_json({
+            "ok": True,
+            "commands": ["capabilities", "status"],
+            "usage": "opencmo agent <capabilities|status> --account-id <id>",
+            "env": {"OPENCMO_CLI_ACCOUNT_ID": "Fallback account id when --account-id is omitted."},
+            "output": "All agent commands return a single JSON object on stdout.",
+        })
+        return 0
+
+    account, error_payload = await _validate_agent_account(args)
+    if error_payload:
+        _agent_json(error_payload)
+        return 2
+
+    account_view = {
+        "id": account["id"],
+        "name": account["name"],
+        "plan": account["plan"],
+        "status": account["status"],
+    }
+    if command == "capabilities":
+        _agent_json({"ok": True, "account": account_view, "capabilities": _CLI_AGENT_CAPABILITIES})
+        return 0
+    if command == "status":
+        from opencmo import service
+
+        projects = await service.get_status_summary(account_id=account["id"])
+        _agent_json({
+            "ok": True,
+            "account": account_view,
+            "capability": "status_summary",
+            "data": {"projects": projects, "project_count": len(projects)},
+        })
+        return 0
+
+    _agent_json({
+        "ok": False,
+        "error": "unknown_agent_command",
+        "command": command,
+        "available_commands": ["capabilities", "status"],
+    })
+    return 2
 
 
 async def _handle_monitor(args: list[str]) -> str:
@@ -216,6 +334,9 @@ def _handle_web(args: list[str]) -> None:
 
 
 async def run_cli():
+    from agents import Runner
+    from opencmo.agents.cmo import cmo_agent
+
     print("=" * 60)
     print("  OpenCMO - Your AI Chief Marketing Officer")
     print("  Type a product URL and what you need, or 'quit' to exit.")
@@ -317,10 +438,14 @@ async def run_cli():
             input_items = input_items[:1] + input_items[-(MAX_HISTORY - 1):]
 
 
-def main():
+def main(argv: list[str] | None = None):
     load_dotenv()
+    argv = list(sys.argv[1:] if argv is None else argv)
 
-    # Disable tracing for non-OpenAI providers (avoids 401 noise)
+    if argv and argv[0] == "agent":
+        raise SystemExit(asyncio.run(_run_agent_command(argv[1:])))
+
+    # Disable tracing for non-OpenAI providers (avoids 401 noise).
     from opencmo.config import configure_agent_tracing
     configure_agent_tracing()
 

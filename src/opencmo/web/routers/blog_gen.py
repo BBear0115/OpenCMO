@@ -22,7 +22,8 @@ async def api_v1_blog_skills():
 @router.post("/projects/{project_id}/blog/generate")
 async def api_v1_generate_blog(project_id: int, request: Request):
     """Start a promotional blog generation task for a project."""
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
 
@@ -91,9 +92,10 @@ async def api_v1_generate_blog(project_id: int, request: Request):
 
 
 @router.get("/projects/{project_id}/blog/drafts")
-async def api_v1_blog_drafts(project_id: int, language: str | None = None, locale: str | None = None):
+async def api_v1_blog_drafts(project_id: int, request: Request, language: str | None = None, locale: str | None = None):
     """List blog drafts for a project."""
-    project = await storage.get_project(project_id)
+    account_id = await get_request_account_id(request)
+    project = await storage.get_project(project_id, account_id=account_id)
     if not project:
         return JSONResponse({"error": "Not found"}, status_code=404)
 

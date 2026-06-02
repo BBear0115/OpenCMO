@@ -33,10 +33,37 @@ class MarketingSkill:
         return f"{MARKETING_SKILLS_UPSTREAM_REPO}/tree/{MARKETING_SKILLS_UPSTREAM_COMMIT}/{self.source_path}"
 
     def to_public_dict(self) -> dict:
+        quality_checks = [
+            {"id": key, "description": value.split("\n", 1)[0].strip()}
+            for key, value in self.quality_rubrics.items()
+        ]
         return {
             "id": self.id,
             "name": self.name,
             "description": self.description,
+            "status": "available",
+            "visibility": "workspace",
+            "use_cases": [self.name, "Marketing execution", "AI agent reuse"],
+            "input_schema": {
+                "project_id": "OpenCMO project id scoped to the current account.",
+                "brief": "Natural-language marketing task or content brief.",
+                "locale": "Optional output locale such as zh or en.",
+            },
+            "output_schema": {
+                "format": "Markdown or JSON depending on the calling workflow.",
+                "contract": self.output_contract.strip(),
+            },
+            "reference": {
+                "type": "opencmo_marketing_skill",
+                "endpoint": f"/api/v1/skills/{self.id}",
+                "manifest_endpoint": "/api/v1/skills/manifest",
+                "auth": "OpenCMO session or agent bridge credential",
+                "source_path": self.source_path,
+                "source_url": self.source_url,
+                "source_commit": MARKETING_SKILLS_UPSTREAM_COMMIT,
+                "license": "MIT",
+            },
+            "quality_checks": quality_checks,
             "source_path": self.source_path,
             "source_url": self.source_url,
             "source_commit": MARKETING_SKILLS_UPSTREAM_COMMIT,

@@ -69,7 +69,7 @@ export function useChat(initialProjectId: number | null = null) {
   const [currentAgent, setCurrentAgent] = useState("CMO Agent");
   // Track whether sessionReady means we can accept input (even without a session yet)
   const [ready, setReady] = useState(false);
-  const creatingSessionRef = useRef(false);
+  const creatingSessionRef = useRef<Promise<string> | null>(null);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -88,34 +88,21 @@ export function useChat(initialProjectId: number | null = null) {
   // Ensure a session exists for sending messages. Returns sessionId.
   const ensureSession = useCallback(async (): Promise<string> => {
     if (sessionId) return sessionId;
-    if (creatingSessionRef.current) {
-      // Wait for existing creation to finish
-      await new Promise<void>((resolve) => {
-        const interval = setInterval(() => {
-          if (!creatingSessionRef.current) {
-            clearInterval(interval);
-            resolve();
-          }
-        }, 50);
-      });
-      // sessionId should be set by now via setState, but we read from the closure
-      // So we return a promise that resolves with the updated value
-      return new Promise<string>((resolve) => {
-        setSessionId((current) => {
-          if (current) resolve(current);
-          return current;
-        });
-      });
-    }
+    if (creatingSessionRef.current) return creatingSessionRef.current;
 
-    creatingSessionRef.current = true;
-    try {
+    const pendingSession = (async () => {
       const newId = await createSession(projectId);
       setSessionId(newId);
       await refreshSessions();
       return newId;
+    })();
+    creatingSessionRef.current = pendingSession;
+    try {
+      return await pendingSession;
     } finally {
-      creatingSessionRef.current = false;
+      if (creatingSessionRef.current === pendingSession) {
+        creatingSessionRef.current = null;
+      }
     }
   }, [sessionId, projectId, refreshSessions]);
 
@@ -161,6 +148,7 @@ export function useChat(initialProjectId: number | null = null) {
         content: "",
         agent: currentAgent,
         tools: [],
+        status: "thinking",
       };
 
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
@@ -181,6 +169,8 @@ export function useChat(initialProjectId: number | null = null) {
                   content:
                     m.content ||
                     `Error: ${err instanceof Error ? err.message : "Unknown error"}`,
+                  status: undefined,
+                  statusLabel: undefined,
                 }
               : m,
           ),
@@ -199,7 +189,7 @@ export function useChat(initialProjectId: number | null = null) {
           setMessages((prev) =>
             prev.map((m) =>
               m.id === msgId
-                ? { ...m, content: m.content + (event.content ?? "") }
+                ? { ...m, content: m.content + (event.content ?? ""), status: undefined, statusLabel: undefined }
                 : m,
             ),
           );
@@ -223,6 +213,8 @@ export function useChat(initialProjectId: number | null = null) {
                       ...(m.tools ?? []),
                       { name: formatToolLabel(event.name), done: false },
                     ],
+                    status: "executing",
+                    statusLabel: formatToolLabel(event.name),
                   }
                 : m,
             ),
@@ -235,13 +227,21 @@ export function useChat(initialProjectId: number | null = null) {
               const tools = [...(m.tools ?? [])];
               const last = tools.findLast((t: ToolStatus) => !t.done);
               if (last) last.done = true;
-              return { ...m, tools };
+              return { ...m, tools, status: "thinking", statusLabel: undefined };
             }),
           );
           break;
         case "handoff":
+          setMessages((prev) => prev.map((m) => m.id === msgId ? { ...m, status: "executing", statusLabel: event.target ? formatToolLabel(event.target) : undefined } : m));
           break;
         case "handoff_done":
+        case "message_created":
+        case "reasoning":
+        case "tool_search_done":
+          setMessages((prev) => prev.map((m) => m.id === msgId ? { ...m, status: "thinking", statusLabel: undefined } : m));
+          break;
+        case "tool_search":
+          setMessages((prev) => prev.map((m) => m.id === msgId ? { ...m, status: "executing", statusLabel: "Researching" } : m));
           break;
         case "done":
           if (event.agent_name) setCurrentAgent(event.agent_name);
@@ -252,6 +252,8 @@ export function useChat(initialProjectId: number | null = null) {
                     ...m,
                     agent: event.agent_name ?? m.agent,
                     content: event.final_output ?? m.content,
+                    status: undefined,
+                    statusLabel: undefined,
                   }
                 : m,
             ),
@@ -261,7 +263,7 @@ export function useChat(initialProjectId: number | null = null) {
           setMessages((prev) =>
             prev.map((m) =>
               m.id === msgId
-                ? { ...m, content: m.content || `Error: ${event.message}` }
+                ? { ...m, content: m.content || `Error: ${event.message}`, status: undefined, statusLabel: undefined }
                 : m,
             ),
           );
@@ -293,6 +295,11 @@ export function useChat(initialProjectId: number | null = null) {
     [projectId, messages.length, resetChat],
   );
 
+  const selectAgent = useCallback((agentName: string) => {
+    if (!agentName.trim()) return;
+    setCurrentAgent(agentName.trim());
+  }, []);
+
   const removeSession = useCallback(
     async (id: string) => {
       try {
@@ -317,6 +324,7 @@ export function useChat(initialProjectId: number | null = null) {
     sendMessage,
     resetChat,
     selectProject,
+    selectAgent,
     sessionReady: ready,
     sessionId,
     sessions,

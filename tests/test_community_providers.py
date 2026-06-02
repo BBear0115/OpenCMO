@@ -491,9 +491,11 @@ def test_twitter_provider_tavily_search_mock(monkeypatch):
         ],
     })
 
-    import tavily as tavily_mod
     with patch("opencmo.tools.community_providers.TwitterProvider._has_bearer_token", return_value=False):
-        with patch.object(tavily_mod, "AsyncTavilyClient", return_value=mock_tavily_client):
+        with patch.dict(
+            sys.modules,
+            {"tavily": SimpleNamespace(AsyncTavilyClient=lambda api_key: mock_tavily_client)},
+        ):
             provider = TwitterProvider()
             assert provider.is_enabled
             result = asyncio.run(provider.search("TestBrand", "devtools"))

@@ -9,6 +9,7 @@ export type SettingsSavePayload = {
   OPENAI_API_KEY?: string;
   OPENAI_BASE_URL?: string;
   OPENCMO_MODEL_DEFAULT?: string;
+  OPENCMO_MODEL_CALL_MODE?: "platform_credit" | "byok";
   // Reddit
   REDDIT_CLIENT_ID?: string;
   REDDIT_CLIENT_SECRET?: string;

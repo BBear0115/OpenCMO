@@ -1,8 +1,26 @@
 import { apiJson } from "./client";
-import type { AdminSummary } from "../types";
+import type { AdminSummary, AuthUser } from "../types";
 
 export function getAdminSummary(): Promise<AdminSummary> {
   return apiJson<AdminSummary>("/admin/summary");
+}
+
+export interface AdminUsersResponse {
+  users: AuthUser[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  query: string;
+}
+
+export function getAdminUsers(params: { page: number; page_size: number; q?: string }): Promise<AdminUsersResponse> {
+  const query = new URLSearchParams({
+    page: String(params.page),
+    page_size: String(params.page_size),
+  });
+  if (params.q?.trim()) query.set("q", params.q.trim());
+  return apiJson<AdminUsersResponse>(`/admin/users?${query.toString()}`);
 }
 
 export function disableAccount(accountId: number): Promise<{ ok: boolean }> {

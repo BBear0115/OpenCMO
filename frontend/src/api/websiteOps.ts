@@ -11,6 +11,9 @@ export interface WebsiteOpsRun {
   result: Record<string, unknown>;
   backup_ref: string;
   checks: Record<string, unknown>;
+  approval_required: boolean;
+  approval_status: "not_required" | "skipped" | "pending" | "approved" | "rejected";
+  approval_policy: "not_required" | "direct_execution_reserved" | string;
   error: string;
   created_at: string;
   completed_at: string | null;
@@ -68,6 +71,78 @@ export interface WebsiteOpsAudienceMonitor {
   signals: string[];
 }
 
+export interface WebsiteOpsAttributionEvent {
+  id: number;
+  project_id: number;
+  run_id: number | null;
+  event_type: string;
+  source: string;
+  target: string;
+  content_ref: string;
+  channel: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WebsiteOpsContentVersion {
+  id: number;
+  project_id: number;
+  run_id: number | null;
+  content_type: string;
+  content_ref: string;
+  title: string;
+  update_source: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WebsiteOpsAttribution {
+  ok: boolean;
+  summary: {
+    content_updates: number;
+    content_versions: number;
+    ai_crawler_or_reference: number;
+    website_visits: number;
+    wecom_leads: number;
+  };
+  latest_content?: WebsiteOpsContentVersion | null;
+  latest_reference?: WebsiteOpsAttributionEvent | null;
+  latest_lead?: WebsiteOpsAttributionEvent | null;
+  events: WebsiteOpsAttributionEvent[];
+  content_versions: WebsiteOpsContentVersion[];
+  missing: string[];
+  recommendations: string[];
+  loop: string;
+}
+
+export type WebsiteOpsAttributionEventType = "content_update" | "crawler_visit" | "ai_reference" | "website_visit" | "wecom_lead";
+
+export interface WebsiteOpsAttributionEventPayload {
+  event_type: WebsiteOpsAttributionEventType;
+  source?: string;
+  referrer?: string;
+  user_agent?: string;
+  target?: string;
+  url?: string;
+  page?: string;
+  content_ref?: string;
+  channel?: string;
+  platform?: string;
+  [key: string]: unknown;
+}
+
+export interface WebsiteOpsWeComLeadPayload {
+  source_page?: string;
+  source?: string;
+  content_ref?: string;
+  channel?: string;
+  target?: string;
+  keyword?: string;
+  [key: string]: unknown;
+}
+
+
+
 export interface WebsiteOpsStatus {
   ok: boolean;
   bridge: Record<string, unknown>;
@@ -77,6 +152,7 @@ export interface WebsiteOpsStatus {
   posts: Record<string, unknown>;
   monitor: Record<string, unknown>;
   audience_monitor?: WebsiteOpsAudienceMonitor;
+  attribution?: WebsiteOpsAttribution;
   schedule?: WebsiteOpsScheduleResponse;
   goal?: WebsiteOpsGoal | null;
   autopilot: {
@@ -211,9 +287,25 @@ export async function sendWebsiteOpsChat(projectId: number, message: string, loc
     error?: string;
   }>(
     `/projects/${projectId}/website-ops/chat`,
-    { method: "POST", body: JSON.stringify({ message, locale, conversation_id: conversationId ?? null }) },
+    { method: "POST", body: JSON.stringify({ message, locale, conversation_id: conversationId ?? null, async: true }) },
   );
 }
+
+
+export async function recordWebsiteOpsAttributionEvent(projectId: number, payload: WebsiteOpsAttributionEventPayload) {
+  return apiJson<{ ok: boolean; event: WebsiteOpsAttributionEvent; error?: string }>(
+    `/projects/${projectId}/website-ops/attribution-events`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
+export async function recordWebsiteOpsWeComLead(projectId: number, payload: WebsiteOpsWeComLeadPayload) {
+  return apiJson<{ ok: boolean; event: WebsiteOpsAttributionEvent; error?: string }>(
+    `/projects/${projectId}/website-ops/wecom-leads`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+}
+
 
 export async function rollbackWebsiteOpsRun(projectId: number, runId: number) {
   return apiJson<{ ok: boolean; error?: string }>(

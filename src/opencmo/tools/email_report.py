@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
-from agents import function_tool
+from opencmo.tools._agents_compat import function_tool
 
 from opencmo.tools.email_send import send_mail
 

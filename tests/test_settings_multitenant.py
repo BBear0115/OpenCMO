@@ -431,3 +431,110 @@ def test_session_middleware_binds_account_id_contextvar(isolated_db, monkeypatch
     assert captured["reddit"] == "bound_alice"
     # ContextVar must be reset once the middleware returns.
     assert llm.get_current_account_id() is None
+
+
+
+def _set_account_plan_for_model_test(account_id: int, plan: str) -> None:
+    async def _do() -> None:
+        db = await storage._db.get_db()
+        try:
+            await db.execute("UPDATE accounts SET plan = ? WHERE id = ?", (plan, account_id))
+            await db.commit()
+        finally:
+            await db.close()
+
+    asyncio.run(_do())
+
+
+def test_settings_api_blocks_byok_for_free_trial_accounts(isolated_db, monkeypatch):
+    user_id, account_id = _seed_account(email="free-byok@example.test", name="Free BYOK")
+    _set_session_account(monkeypatch, account_id, user_id)
+
+    with TestClient(app) as client:
+        resp = client.post("/api/v1/settings", json={"OPENCMO_MODEL_CALL_MODE": "byok"})
+
+    assert resp.status_code == 403
+    payload = resp.json()
+    assert payload["error_code"] == "model_mode_not_allowed"
+    assert "BYOK model access requires" in payload["error"]
+    assert asyncio.run(storage.get_account_setting(account_id, "OPENCMO_MODEL_CALL_MODE")) is None
+
+
+def test_settings_api_allows_byok_for_pro_account_and_keeps_it_isolated(isolated_db, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENCMO_MODEL_DEFAULT", raising=False)
+    monkeypatch.delenv("OPENCMO_MODEL_CALL_MODE", raising=False)
+    user_a, account_a = _seed_account(email="pro-byok@example.test", name="Pro BYOK")
+    user_b, account_b = _seed_account(email="other-byok@example.test", name="Other BYOK")
+    _set_account_plan_for_model_test(account_a, "pro")
+
+    _set_session_account(monkeypatch, account_a, user_a)
+    with TestClient(app) as client:
+        resp = client.post("/api/v1/settings", json={
+            "OPENCMO_MODEL_CALL_MODE": "byok",
+            "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
+            "OPENCMO_MODEL_DEFAULT": "deepseek-chat",
+        })
+        assert resp.status_code == 200
+        payload = client.get("/api/v1/settings").json()
+        assert payload["model_call_mode"] == "byok"
+        assert payload["base_url"] == "https://api.deepseek.com/v1"
+        assert payload["model"] == "deepseek-chat"
+
+    assert asyncio.run(storage.get_account_setting(account_a, "OPENCMO_MODEL_CALL_MODE")) == "byok"
+    assert asyncio.run(storage.get_account_setting(account_b, "OPENCMO_MODEL_CALL_MODE")) is None
+
+    _set_session_account(monkeypatch, account_b, user_b)
+    with TestClient(app) as client:
+        resp = client.get("/api/v1/settings")
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["model_call_mode"] == "platform_credit"
+        assert payload["base_url"] == ""
+        assert payload["model"] == ""
+
+
+def test_settings_api_rejects_non_https_model_base_url(isolated_db, monkeypatch):
+    user_id, account_id = _seed_account(email="bad-url@example.test", name="Bad URL")
+    _set_account_plan_for_model_test(account_id, "pro")
+    _set_session_account(monkeypatch, account_id, user_id)
+
+    with TestClient(app) as client:
+        resp = client.post("/api/v1/settings", json={"OPENAI_BASE_URL": "http://api.deepseek.com/v1"})
+
+    assert resp.status_code == 422
+    assert resp.json()["error_code"] == "invalid_setting"
+    assert asyncio.run(storage.get_account_setting(account_id, "OPENAI_BASE_URL")) is None
+
+
+def test_settings_api_returns_current_account_llm_usage_today(isolated_db, monkeypatch):
+    user_a, account_a = _seed_account(email="usage-a@example.test", name="Usage A")
+    user_b, account_b = _seed_account(email="usage-b@example.test", name="Usage B")
+    asyncio.run(storage.record_llm_call(
+        account_id=account_a,
+        mode="platform_credit",
+        provider_source="platform",
+        role="chat",
+        model_id="platform-model",
+        status="success",
+        prompt_tokens=8,
+        completion_tokens=4,
+        total_tokens=12,
+    ))
+    asyncio.run(storage.record_llm_call(
+        account_id=account_b,
+        mode="byok",
+        provider_source="byok",
+        role="chat",
+        model_id="user-model",
+        status="failed",
+        total_tokens=99,
+        error="bad key",
+    ))
+
+    _set_session_account(monkeypatch, account_a, user_a)
+    with TestClient(app) as client:
+        payload = client.get("/api/v1/settings").json()
+
+    assert payload["model_usage_today"] == {"call_count": 1, "failed_count": 0, "total_tokens": 12}

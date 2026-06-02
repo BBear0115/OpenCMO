@@ -14,6 +14,7 @@ export function MessageList({
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
+  const activeAssistantStatus = [...messages].reverse().find((msg) => msg.role === "assistant")?.status;
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -37,7 +38,7 @@ export function MessageList({
       {messages.map((msg) => (
         <MessageBubble key={msg.id} message={msg} />
       ))}
-      {isStreaming && <StreamingIndicator />}
+      {isStreaming && !activeAssistantStatus && <StreamingIndicator />}
     </div>
   );
 }
