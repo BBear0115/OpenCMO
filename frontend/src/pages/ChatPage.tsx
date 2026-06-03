@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { History, Plus } from "lucide-react";
 import { useChat } from "../hooks/useChat";
@@ -20,30 +20,42 @@ export function ChatPage() {
   const [initialProjectId] = useState<number | null>(() =>
     parseProjectId(searchParams.get("project_id")),
   );
+  const didApplyDefaultProject = useRef(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const chat = useChat(initialProjectId);
+  const { projectId, selectProject } = chat;
   const { data: projects } = useProjects();
-  const { data: chatContext } = useChatContext(chat.projectId);
+  const { data: chatContext } = useChatContext(projectId);
   const { t } = useI18n();
   const activeProject =
-    projects?.find((project) => project.id === chat.projectId) ?? null;
+    projects?.find((project) => project.id === projectId) ?? null;
   const currentProjectLabel =
     activeProject?.brand_name ??
-    (chat.projectId != null ? `#${chat.projectId}` : t("chat.noProjectSelected"));
+    (projectId != null ? `#${projectId}` : t("chat.noProjectSelected"));
+
+  useEffect(() => {
+    if (didApplyDefaultProject.current) return;
+    if (initialProjectId != null || projectId != null) return;
+    const firstProject = projects?.[0];
+    if (!firstProject) return;
+
+    didApplyDefaultProject.current = true;
+    void selectProject(firstProject.id);
+  }, [initialProjectId, projectId, projects, selectProject]);
 
   useEffect(() => {
     if (!chat.sessionReady) return;
     const currentProjectId = parseProjectId(searchParams.get("project_id"));
-    if (currentProjectId === chat.projectId) return;
+    if (currentProjectId === projectId) return;
 
     const nextParams = new URLSearchParams(searchParams);
-    if (chat.projectId != null) {
-      nextParams.set("project_id", String(chat.projectId));
+    if (projectId != null) {
+      nextParams.set("project_id", String(projectId));
     } else {
       nextParams.delete("project_id");
     }
     setSearchParams(nextParams, { replace: true });
-  }, [chat.projectId, chat.sessionReady, searchParams, setSearchParams]);
+  }, [projectId, chat.sessionReady, searchParams, setSearchParams]);
 
   if (!chat.sessionReady) return <LoadingSpinner />;
 
@@ -98,9 +110,9 @@ export function ChatPage() {
             <label className="flex w-full max-w-sm flex-col gap-1 text-sm text-slate-500">
               <span>{t("chat.selectProject")}</span>
               <select
-                value={chat.projectId ?? ""}
+                value={projectId ?? ""}
                 onChange={(event) => {
-                  void chat.selectProject(parseProjectId(event.target.value));
+                  void selectProject(parseProjectId(event.target.value));
                 }}
                 className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
               >
@@ -120,7 +132,7 @@ export function ChatPage() {
           currentAgent={chat.currentAgent}
           sendMessage={chat.sendMessage}
           hasMessages={chat.messages.length > 0}
-          projectId={chat.projectId}
+          projectId={projectId}
           projectContext={chatContext ?? null}
         />
       </div>
