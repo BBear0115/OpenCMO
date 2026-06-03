@@ -136,6 +136,18 @@ def _format_website_ops_status_response(result: dict, locale: str = "zh") -> str
     return "\n".join(lines)
 
 
+def _coerce_mapping(value):
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
 def _format_website_ops_chat_response(result: dict, locale: str = "zh") -> str:
     messages = result.get("messages") if isinstance(result, dict) else None
     if not isinstance(messages, list):
@@ -148,6 +160,13 @@ def _format_website_ops_chat_response(result: dict, locale: str = "zh") -> str:
 
     visible: list[tuple[str, str]] = []
     for item in messages:
+        if isinstance(item, str):
+            content = item.strip()
+            if content:
+                visible.append(("OpenCMO Website Ops", content))
+            continue
+        if not isinstance(item, dict):
+            continue
         if str(item.get("role") or "") == "user":
             continue
         content = str(item.get("content") or "").strip()
@@ -163,8 +182,12 @@ def _format_website_ops_chat_response(result: dict, locale: str = "zh") -> str:
     if isinstance(actions, list) and actions:
         lines.append("\n执行记录：")
         for item in actions:
+            item = _coerce_mapping(item)
+            if not item:
+                continue
             action = item.get("action") or "action"
-            run = item.get("result", {}).get("run", {}) if isinstance(item.get("result"), dict) else {}
+            result_value = _coerce_mapping(item.get("result"))
+            run = _coerce_mapping(result_value.get("run"))
             status = run.get("status") if isinstance(run, dict) else None
             run_id = run.get("id") if isinstance(run, dict) else None
             suffix = f"，run #{run_id}" if run_id else ""

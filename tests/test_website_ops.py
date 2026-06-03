@@ -11,6 +11,7 @@ import opencmo
 from opencmo import storage
 from opencmo.storage import website_ops as website_ops_storage
 from opencmo.services import website_ops_service
+from opencmo.web.routers.chat import _format_website_ops_chat_response
 from opencmo.web.routers.website_ops import api_v1_website_ops_attribution_event, api_v1_website_ops_chat, api_v1_website_ops_wecom_lead
 
 
@@ -62,6 +63,26 @@ async def _seed_test_account(account_id: int) -> None:
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def test_website_ops_chat_formatter_tolerates_string_items():
+    result = {
+        "messages": [
+            "OpenCMO 官网运营专家已收到请求。",
+            {"role": "assistant", "agent": "OpenCMO Agent", "content": "官网状态正常。"},
+        ],
+        "actions": [
+            '{"action":"monitor_summary","result":"ok"}',
+            {"action": "health_check", "result": {"run": {"id": 42, "status": "completed"}}},
+        ],
+    }
+
+    output = _format_website_ops_chat_response(result)
+
+    assert "OpenCMO 官网运营专家已收到请求。" in output
+    assert "官网状态正常。" in output
+    assert "monitor_summary" in output
+    assert "health_check: completed，run #42" in output
 
 
 def test_website_ops_autopilot_publishes_and_records_run(monkeypatch):
