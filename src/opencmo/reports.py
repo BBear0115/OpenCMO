@@ -14,7 +14,7 @@ from opencmo.opportunities import build_project_opportunity_snapshot
 
 logger = logging.getLogger(__name__)
 
-_REPORT_MODEL_DEFAULT = "gpt-5.4"
+_REPORT_MODEL_DEFAULT = "gpt-5.4-mini"
 _PERIODIC_WINDOW_DAYS = 7
 _REPORT_LLM_TIMEOUT_SECONDS = 300.0
 _CHART_ASSET_SRC_RE = re.compile(r"^/api/v1/report-assets/[a-f0-9]{32}\.svg$")

@@ -326,7 +326,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             )}
             <Field label={t("settings.apiKey")} type="password" placeholder={t("settings.apiKeyPlaceholder")} hint={t("settings.apiKeyHint")} value={openaiKey} onChange={setOpenaiKey} />
             <Field label={t("settings.baseUrl")} placeholder={t("settings.baseUrlPlaceholder")} hint={t("settings.baseUrlHint")} value={openaiBaseUrl} onChange={setOpenaiBaseUrl} />
-            <Field label={t("settings.model")} placeholder={t("settings.modelPlaceholder")} hint={t("settings.modelHint", { model: status?.model || "gpt-5.4" })} value={openaiModel} onChange={setOpenaiModel} />
+            <Field label={t("settings.model")} placeholder={t("settings.modelPlaceholder")} hint={t("settings.modelHint", { model: status?.model || "gpt-5.4-mini" })} value={openaiModel} onChange={setOpenaiModel} />
           </Section>
 
           {/* ── CLI Access ── */}

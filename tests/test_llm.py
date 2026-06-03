@@ -188,7 +188,7 @@ class TestGetModel:
              patch("opencmo.storage.get_system_setting", new_callable=AsyncMock, return_value=None):
             with patch.dict(os.environ, {}, clear=True):
                 model = await llm.get_model()
-                assert model == "gpt-5.4"
+                assert model == "gpt-5.4-mini"
 
     @pytest.mark.asyncio
     async def test_custom_default_model(self):
