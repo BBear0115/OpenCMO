@@ -720,6 +720,14 @@ async def api_v1_chat(request: Request):
     session = await storage.get_chat_session(session_id, account_id=account_id)
     if session is None:
         return JSONResponse({"error": "Invalid session_id"}, status_code=404)
+    raw_project_id = body.get("project_id")
+    if raw_project_id is not None and session.get("project_id") is not None:
+        try:
+            requested_project_id = int(raw_project_id)
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "project_id must be an integer"}, status_code=400)
+        if requested_project_id != int(session["project_id"]):
+            return JSONResponse({"error": "Session belongs to a different project"}, status_code=409)
     input_items = _sanitize_chat_input_items(json.loads(session["input_items"]))
 
     locale = body.get("locale", "en")

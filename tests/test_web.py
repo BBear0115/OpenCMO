@@ -1665,6 +1665,22 @@ def test_api_v1_chat_uses_session_project_context(client):
     assert "# Context" in input_items[0]["content"]
 
 
+def test_api_v1_chat_rejects_cross_project_session_reuse(client):
+    project_a = _seed_project("Project A", "https://a.example")
+    project_b = _seed_project("Project B", "https://b.example")
+    resp = client.post("/api/v1/chat/sessions", json={"project_id": project_a})
+    session_id = resp.json()["session_id"]
+
+    resp = client.post("/api/v1/chat", json={
+        "session_id": session_id,
+        "project_id": project_b,
+        "message": "hi",
+    })
+
+    assert resp.status_code == 409
+    assert resp.json()["error"] == "Session belongs to a different project"
+
+
 def test_api_v1_chat_applies_marketing_review_to_final_output(client):
     resp = client.post("/api/v1/chat/sessions")
     session_id = resp.json()["session_id"]
