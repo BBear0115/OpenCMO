@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { History, Plus } from "lucide-react";
 import { useChat } from "../hooks/useChat";
@@ -21,6 +21,7 @@ export function ChatPage() {
     parseProjectId(searchParams.get("project_id")),
   );
   const initialSessionId = searchParams.get("session_id");
+  const didApplyDefaultProject = useRef(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const chat = useChat(initialProjectId);
   const { data: projects } = useProjects();
@@ -32,6 +33,16 @@ export function ChatPage() {
     activeProject?.brand_name ??
     (chat.projectId != null ? `#${chat.projectId}` : t("chat.noProjectSelected"));
   const brandSessions = chat.sessions.filter((session) => session.project_id === chat.projectId).slice(0, 4);
+
+  useEffect(() => {
+    if (didApplyDefaultProject.current) return;
+    if (initialProjectId != null || chat.projectId != null) return;
+    const firstProject = projects?.[0];
+    if (!firstProject) return;
+
+    didApplyDefaultProject.current = true;
+    void chat.selectProject(firstProject.id);
+  }, [chat, chat.projectId, initialProjectId, projects]);
 
   useEffect(() => {
     if (!chat.sessionReady) return;
