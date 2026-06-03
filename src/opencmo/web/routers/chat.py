@@ -330,6 +330,40 @@ def _extract_assistant_text(items: list[dict]) -> str:
     return ""
 
 
+def _content_to_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for piece in content:
+            if isinstance(piece, dict):
+                text = piece.get("text")
+                if not isinstance(text, str):
+                    text = piece.get("content") if isinstance(piece.get("content"), str) else ""
+                if text:
+                    parts.append(text)
+            elif isinstance(piece, str):
+                parts.append(piece)
+        return "".join(parts)
+    return ""
+
+
+def _sanitize_chat_input_items(items: list) -> list[dict]:
+    """Keep persisted chat history compatible with Agents SDK input."""
+    sanitized: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in {"system", "user", "assistant"}:
+            continue
+        content = _content_to_text(item.get("content", "")).strip()
+        if not content:
+            continue
+        sanitized.append({"role": role, "content": content})
+    return sanitized
+
+
 @router.post("/chat/sessions")
 async def api_v1_chat_session_create(request: Request):
     from opencmo.web import chat_sessions
@@ -686,7 +720,7 @@ async def api_v1_chat(request: Request):
     session = await storage.get_chat_session(session_id, account_id=account_id)
     if session is None:
         return JSONResponse({"error": "Invalid session_id"}, status_code=404)
-    input_items = json.loads(session["input_items"])
+    input_items = _sanitize_chat_input_items(json.loads(session["input_items"]))
 
     locale = body.get("locale", "en")
     if _is_blog_list_query(message):
@@ -912,6 +946,7 @@ async def api_v1_chat(request: Request):
                 and updated_items[0].get("content") in injected_contents
             ):
                 updated_items = updated_items[1:]
+            updated_items = _sanitize_chat_input_items(updated_items)
             agent_name = result.last_agent.name if result.last_agent else "CMO Agent"
             raw_output = ""
             if isinstance(result.final_output, str):

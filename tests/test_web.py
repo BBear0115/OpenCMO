@@ -1565,6 +1565,64 @@ def test_api_v1_chat_sse(client):
     assert len(session) == 2  # user + assistant from to_input_list
 
 
+def test_api_v1_chat_sanitizes_legacy_sdk_message_history(client):
+    resp = client.post("/api/v1/chat/sessions")
+    session_id = resp.json()["session_id"]
+    asyncio.run(chat_sessions.update_session(session_id, [
+        {"role": "user", "content": "Which official website did you check"},
+        {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": "I checked https://zhangxiaojiang.me",
+            "provider_data": {"internal": True},
+        },
+    ]))
+
+    mock_result = MagicMock()
+    mock_result.last_agent.name = "CMO Agent"
+    mock_result.final_output = "Still https://zhangxiaojiang.me"
+    mock_result.to_input_list.return_value = [
+        {"role": "user", "content": "Which official website did you check"},
+        {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": "Still https://zhangxiaojiang.me",
+            "provider_data": {"internal": True},
+        },
+    ]
+
+    class MockDelta:
+        type = "response.output_text.delta"
+        delta = "Still"
+
+    class MockRawEvent:
+        type = "raw_response_event"
+        data = MockDelta()
+
+    async def mock_stream():
+        yield MockRawEvent()
+
+    mock_result.stream_events = mock_stream
+
+    with patch("agents.Runner.run_streamed", return_value=mock_result) as mock_runner:
+        resp = client.post("/api/v1/chat", json={
+            "session_id": session_id,
+            "message": "Say that again",
+        })
+
+    assert resp.status_code == 200
+    input_items = mock_runner.call_args.args[1]
+    replayed = [item for item in input_items if item.get("role") == "assistant"]
+    assert replayed == [{"role": "assistant", "content": "I checked https://zhangxiaojiang.me"}]
+
+    session = asyncio.run(chat_sessions.get_session(session_id))
+    assert session[-1] == {"role": "assistant", "content": "Still https://zhangxiaojiang.me"}
+
+
 def test_api_v1_chat_uses_session_project_context(client):
     pid = _seed_project("Context", "https://context.com")
     resp = client.post("/api/v1/chat/sessions", json={"project_id": pid})
