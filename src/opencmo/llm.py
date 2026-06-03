@@ -360,6 +360,31 @@ _MAX_RETRIES = 8
 _RETRY_BACKOFF = [2, 5, 10, 20, 30, 60, 120, 300]  # seconds
 
 
+def _is_non_retryable_provider_error(exc: Exception) -> bool:
+    """Return True for provider request errors that retries cannot fix."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code is None:
+        response = getattr(exc, "response", None)
+        status_code = getattr(response, "status_code", None)
+    if status_code is not None:
+        try:
+            code = int(status_code)
+        except (TypeError, ValueError):
+            code = 0
+        if 400 <= code < 500 and code != 429:
+            return True
+
+    text = str(exc).lower()
+    non_retryable_markers = (
+        "invalid_request_error",
+        "badrequesterror",
+        "error code: 400",
+        "model is not supported",
+        "unsupported model",
+    )
+    return any(marker in text for marker in non_retryable_markers)
+
+
 def _extract_retry_delay_seconds(exc: Exception) -> float | None:
     """Best-effort parse of provider retry hints from exception text."""
     text = str(exc)
@@ -390,6 +415,8 @@ async def _call_with_retry(coro_factory, *, timeout: float | None = None) -> Any
                 resp = await asyncio.wait_for(coro, timeout=120)
             return resp
         except Exception as exc:
+            if _is_non_retryable_provider_error(exc):
+                raise
             if attempt < _MAX_RETRIES - 1:
                 provider_wait = _extract_retry_delay_seconds(exc)
                 if provider_wait is not None:

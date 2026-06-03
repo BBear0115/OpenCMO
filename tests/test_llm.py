@@ -254,6 +254,27 @@ class TestRetryHints:
         assert result == "ok"
         sleep_mock.assert_awaited_once_with(42)
 
+    @pytest.mark.asyncio
+    async def test_call_with_retry_does_not_retry_invalid_request_error(self):
+        attempts = {"count": 0}
+        provider_error = RuntimeError(
+            "Error code: 400 - {'error': {'message': "
+            "\"The 'gpt-5.4' model is not supported when using Codex "
+            "with a ChatGPT account.\", 'type': 'invalid_request_error'}}"
+        )
+
+        async def unsupported_model():
+            attempts["count"] += 1
+            raise provider_error
+
+        sleep_mock = AsyncMock()
+        with patch("asyncio.sleep", sleep_mock):
+            with pytest.raises(RuntimeError, match="invalid_request_error"):
+                await llm._call_with_retry(unsupported_model)
+
+        assert attempts["count"] == 1
+        sleep_mock.assert_not_awaited()
+
 
 class TestModelCallMode:
     def test_platform_credit_ignores_request_model_credentials(self):
